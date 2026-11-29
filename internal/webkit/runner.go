@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
+	"github.com/cwsecur1ty/inspectyn/internal/intel"
 )
 
 const runnerStdoutLimit = 10 * 1024 * 1024
@@ -36,6 +37,21 @@ type CLIRunner struct {
 	version  string
 	command  commandFactory
 	tempRoot string
+	intel    *inspect.IntelConfig
+	sources  []intel.Source
+}
+
+// SetIntel records local intel files that runs may opt into. Paths are passed
+// to the CLI, which reloads and hashes the files for every run.
+func (r *CLIRunner) SetIntel(config inspect.IntelConfig, sources []intel.Source) {
+	copied := config
+	r.intel = &copied
+	r.sources = append([]intel.Source(nil), sources...)
+}
+
+// IntelSources describes the intel loaded at startup for the browser.
+func (r *CLIRunner) IntelSources() []intel.Source {
+	return append([]intel.Source(nil), r.sources...)
 }
 
 var cliVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
@@ -193,6 +209,13 @@ func (r *CLIRunner) Run(ctx context.Context, request Request) (result Result, ru
 		}
 	}()
 	config := request.config()
+	if request.Intel {
+		if r.intel == nil {
+			return Result{}, errors.New("no threat intel files were loaded; start inspectyn-web with --kev, --epss or --intel")
+		}
+		copied := *r.intel
+		config.Intel = &copied
+	}
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return Result{}, errors.New("could not encode the CLI configuration")
@@ -275,6 +298,9 @@ func decodeCLIReport(data []byte, request Request, version string, exitCode int)
 		}
 		observed[observation.URL] = true
 	}
+	if err := validateDerivedSections(report, request, scope); err != nil {
+		return nil, err
+	}
 	covered := make(map[string]bool, len(observed))
 	for target := range observed {
 		covered[target] = true
@@ -304,6 +330,38 @@ func decodeCLIReport(data []byte, request Request, version string, exitCode int)
 		return nil, errors.New("Inspectyn CLI report contains inconsistent coverage metadata")
 	}
 	return &report, nil
+}
+
+// validateDerivedSections checks that page analysis, threat context and the
+// surface map match what the browser requested and stay within its scope.
+func validateDerivedSections(report inspect.Report, request Request, scope map[string]string) error {
+	hosts := make(map[string]bool, len(scope))
+	for _, hostname := range scope {
+		hosts[hostname] = true
+	}
+	for _, observation := range report.Observations {
+		if page := observation.Page; page != nil && (request.Kind == "recon" || request.NoBody && page.Status != "skipped") {
+			return errors.New("Inspectyn CLI report includes page analysis that was not requested")
+		}
+	}
+	if request.Intel != (report.ThreatContext != nil) {
+		return errors.New("Inspectyn CLI report threat context does not match the request")
+	}
+	if report.ThreatContext != nil {
+		for _, candidate := range report.ThreatContext.Candidates {
+			if _, ok := scope[candidate.Target]; !ok {
+				return errors.New("Inspectyn CLI report includes a threat candidate outside the requested scope")
+			}
+		}
+	}
+	if report.Surface != nil {
+		for _, node := range report.Surface.Nodes {
+			if node.InScope && (node.Type != "host" || !hosts[node.Label]) {
+				return errors.New("Inspectyn CLI report marks an unrequested asset as in scope")
+			}
+		}
+	}
+	return nil
 }
 
 func validateObservationCoverage(observation inspect.Observation, request Request, complete bool) error {

@@ -1,0 +1,14 @@
+{
+  "title": "Fictional KEV-format fixture for Inspectyn examples and tests. Not CISA data.",
+  "catalogVersion": "fixture-2026.11.28",
+  "dateReleased": "2026-11-28T15:00:00.000Z",
+  "count": 6,
+  "vulnerabilities": [
+    {"cveID": "CVE-0000-41001", "vendorProject": "Microsoft", "product": "Exchange Server", "vulnerabilityName": "Fixture Exchange Server Remote Code Execution", "dateAdded": "2026-03-04", "shortDescription": "Fictional entry.", "requiredAction": "Apply updates per vendor instructions.", "dueDate": "2026-03-25", "knownRansomwareCampaignUse": "Known", "notes": ""},
+    {"cveID": "CVE-0000-41002", "vendorProject": "Microsoft", "product": "Exchange Server", "vulnerabilityName": "Fixture Exchange Server SSRF", "dateAdded": "2026-06-10", "shortDescription": "Fictional entry.", "requiredAction": "Apply updates per vendor instructions.", "dueDate": "2026-07-01", "knownRansomwareCampaignUse": "Unknown", "notes": ""},
+    {"cveID": "CVE-0000-41003", "vendorProject": "F5", "product": "BIG-IP", "vulnerabilityName": "Fixture BIG-IP Authentication Bypass", "dateAdded": "2026-05-02", "shortDescription": "Fictional entry.", "requiredAction": "Apply mitigations per vendor instructions.", "dueDate": "2026-05-23", "knownRansomwareCampaignUse": "Unknown", "notes": ""},
+    {"cveID": "CVE-0000-41004", "vendorProject": "JQuery", "product": "JQuery", "vulnerabilityName": "Fixture jQuery Cross-Site Scripting", "dateAdded": "2026-01-23", "shortDescription": "Fictional entry.", "requiredAction": "Apply updates per vendor instructions.", "dueDate": "2026-02-13", "knownRansomwareCampaignUse": "Unknown", "notes": ""},
+    {"cveID": "CVE-0000-41005", "vendorProject": "Adobe", "product": "Commerce and Magento Open Source", "vulnerabilityName": "Fixture Magento Improper Input Validation", "dateAdded": "2026-07-15", "shortDescription": "Fictional entry.", "requiredAction": "Apply updates per vendor instructions.", "dueDate": "2026-08-05", "knownRansomwareCampaignUse": "Unknown", "notes": ""},
+    {"cveID": "CVE-0000-41006", "vendorProject": "Microsoft", "product": "Windows", "vulnerabilityName": "Fixture Windows Privilege Escalation", "dateAdded": "2026-08-12", "shortDescription": "Fictional entry; should not match web products.", "requiredAction": "Apply updates per vendor instructions.", "dueDate": "2026-09-02", "knownRansomwareCampaignUse": "Unknown", "notes": ""}
+  ]
+}

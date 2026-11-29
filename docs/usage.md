@@ -5,7 +5,7 @@ Inspectyn provides two commands:
 - `inspectyn`: native Go executable for `scan`, `recon`, and `init`. No Node.js runtime is required.
 - `inspectyn-js`: optional Node.js command for offline `review` and saved `report` rendering. Requires Node.js 22.13 or later.
 
-The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, and `--security-txt`. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
+The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, `--security-txt`, passive page analysis and technology identification, offline threat context from local KEV, EPSS and exploited-tech files, an attack-surface map, and dangling-DNS review candidates. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
 
 ## Configuration
 
@@ -31,6 +31,8 @@ inspectyn init --target https://your-domain.com --out inspectyn.json
 | `dns` | Defaults to `true`; `false` skips SPF, DMARC, and MX queries |
 | `dnsDetails` | Defaults to `false`; `true` also queries NS and the resolver's canonical name |
 | `securityTxt` | Defaults to `false`; `true` adds one request for `/.well-known/security.txt`; scan only |
+| `noBody` | Defaults to `false`; `true` skips [page analysis](#page-analysis-and-technologies) of the response already received |
+| `intel` | Optional object with `kev`, `epss` and `feed` file paths and `maxAgeDays` (1–3650, default 14). See [threat context](#threat-context) |
 | `timeoutMs` | 1,000–30,000 milliseconds per DNS/HTTPS phase; defaults to 10,000 |
 
 ```sh
@@ -40,6 +42,8 @@ inspectyn scan --config inspectyn.json --concurrency 4 --format json --out scan.
 `--timeout-ms` overrides the configured timeout. `--no-dns` skips mail-policy queries even when `dns` is `true`. Address lookups still run. Concurrency is a command-line option, not a JSON field: it accepts `1–16` and defaults to `4`. Checks for different hosts can run concurrently; checks for the same hostname are serialized.
 
 `--dns-details` and `--security-txt` enable their respective checks. Use `--dns-details=false` or `--security-txt=false` to override an enabled configuration field. DNS details are independent of `--no-dns`. Recon rejects `securityTxt: true`; disable it explicitly when reusing a scan configuration.
+
+`--no-body` disables page analysis. `--kev`, `--epss` and `--intel` add or replace the matching `intel` paths, and `--intel-max-age` sets `maxAgeDays`. Relative intel paths are resolved from the current working directory.
 
 ### Target files
 
@@ -64,11 +68,72 @@ inspectyn scan -u https://your-domain.com --format text
 
 Scan targets must be HTTPS URLs on port 443 with fully qualified ASCII DNS hostnames. Use punycode for international domain names. IP literals, wildcards, credentials, query strings, and fragments are rejected. Endpoint paths are supported.
 
-For each target, Inspectyn resolves its addresses, checks that every returned address is public, and pins one HTTPS connection to a selected address. It verifies the certificate and hostname, reads one response, then closes the connection without analyzing the body. It does not follow redirects. Response headers are capped at 32 KiB. Timeouts apply per DNS/HTTPS phase, not to the entire scan.
+For each target, Inspectyn resolves its addresses, checks that every returned address is public, and pins one HTTPS connection to a selected address. It verifies the certificate and hostname, reads one response, then closes the connection. By default it reads up to 512 KiB of that response's body for [page analysis](#page-analysis-and-technologies); `--no-body` skips this. It does not follow redirects: a redirect's destination origin is recorded, but never requested. Response headers are capped at 32 KiB. Timeouts apply per DNS/HTTPS phase, not to the entire scan.
 
 The verified connection supplies the leaf certificate's subject, issuer, validity dates, DNS names, serial number, SHA-256 fingerprint, signature and key algorithms, key size where available, negotiated TLS version and cipher suite, ALPN, and verified chain length. At most 64 DNS names are retained; truncation is marked. This describes the negotiated connection, not every TLS version or cipher the server supports.
 
 Cookie checks inspect `Set-Cookie` headers on the returned response, including redirects and error responses. Reports retain names and flags for Secure, HttpOnly, SameSite, Domain presence, root Path, and Partitioned. They omit cookie values and raw headers. At most 64 cookies are assessed; malformed or ambiguous attributes leave the assessment incomplete. Missing flags are review prompts: Inspectyn does not know whether a cookie carries authentication state or needs JavaScript access.
+
+### Page analysis and technologies
+
+Page analysis uses the body of the response the scan already received. It makes no extra request, does not execute scripts, does not follow any reference, and never keeps the body. It runs on successful and error responses whose single `Content-Type` is HTML, XHTML, XML or plain text, reads at most 512 KiB, and skips compressed or redirect responses. The report records a status (`analyzed`, `truncated`, `skipped` with a reason, or `error`), the bytes read, the `generator` meta value, external script counts with and without `integrity`, and the third-party origins referenced by scripts, stylesheets, preconnect and preload links, frames and form actions. Only origins are kept; paths, queries, fragments and credentials are dropped. At most 100 origins are recorded.
+
+Technologies are identified passively from the same response and the DNS answers: response headers such as `Server`, `X-Powered-By` and product-specific headers, cookie names (never values), the certificate issuer, page meta tags, script URLs, bounded body markers, and canonical-name, NS and MX suffixes. Each entry has an ID, name, category, an optional version, a confidence of `high`, `medium` or `low`, and up to eight evidence strings. The fingerprints are an embedded, versioned file (`internal/inspect/fingerprints.json`) covering web servers, frameworks, CMSs, JavaScript libraries, edge and VPN appliances, collaboration and mail products, CDNs, WAFs, hosting providers, DNS providers and mail providers.
+
+A technology is an observation, not a vulnerability claim. Banners can be absent, generic or deliberately changed, and a version string does not show which fixes are installed.
+
+### Threat context
+
+```sh
+inspectyn scan -u https://your-domain.com --kev known_exploited_vulnerabilities.json --epss epss_scores.csv
+inspectyn scan --config inspectyn.json --intel exploited-tech.json --intel-max-age 7
+```
+
+Threat context matches observed technologies against intelligence files you supply. Inspectyn never downloads intelligence. Supported inputs:
+
+| Flag | File |
+| --- | --- |
+| `--kev` | CISA Known Exploited Vulnerabilities catalogue JSON (16 MiB limit) |
+| `--epss` | FIRST EPSS CSV with `cve`, `epss` and `percentile` columns, optionally starting with the `#model_version:...,score_date:...` line (64 MiB limit) |
+| `--intel` | `exploited-tech.v1` feed JSON from the companion threat intel project (32 MiB limit) |
+
+Files are read and validated before any network activity; a malformed file stops the run with exit code `2`. Each source in the report records its kind, file name (not its directory), SHA-256, size, declared snapshot date, entry count and age. A source older than `maxAgeDays` is flagged stale but still used. An undated source is flagged as undated.
+
+Matching uses each fingerprint's intel keys: KEV entries match when the vendor equals a known vendor name and the product contains a known product name, after lowercasing and removing punctuation. Feed entries match on CPE vendor and product, or on vendor and product names. EPSS scores are attached to matched CVEs only; EPSS alone cannot identify a product.
+
+Each candidate records how it matched and an assessment:
+
+| Assessment | Meaning |
+| --- | --- |
+| `in-range` | The observed version string falls inside an affected range from the feed. Fixes may be backported; confirm the deployed build. |
+| `not-assessable` | No version was observed, or the intel has no version bounds. KEV lists products, not versions. |
+| `outside-range` | The version string falls outside every supplied range. This does not show that the product is patched. |
+
+Findings are grouped per target and technology:
+
+| Rule | Severity | State | When |
+| --- | --- | --- | --- |
+| `INSPECTYN_EXPLOITED_TECH_VERSION_MATCH` | high | Needs review | At least one candidate is `in-range` |
+| `INSPECTYN_EXPLOITED_TECH_EXPOSED` | medium | Needs review | Candidates exist but none could be version-assessed |
+| `INSPECTYN_EXPLOITED_TECH_OUTSIDE_RANGE` | info | Observed | Every candidate is `outside-range` |
+
+Threat context never makes a report incomplete. No candidates does not establish that an endpoint is free of exploited vulnerabilities. Example files with fictional entries are in `examples/threat/`.
+
+### Attack-surface map
+
+Every scan and recon report includes a `surface` graph built from evidence already in the report. Nodes are configured hosts, addresses, DNS aliases, nameservers, mail exchangers, certificates, names listed in certificates, providers (CDN, WAF, hosting, DNS, mail and certificate providers), other technologies, and third-party or redirect origins. Edges describe how they relate, such as `resolves-to`, `presents`, `covers`, `served-by`, `runs`, `loads-from` and `redirects-to`. A summary counts each type, and highlights call out shared certificates, certificates that name many hosts outside the run, dangling-DNS candidates and pages with many third-party origins.
+
+Related names from certificates, DNS answers, redirects and page references are recorded as related assets. They are never added to the targets or contacted. The map is limited to 1,500 nodes and 4,000 edges; `truncated` marks a limit. Text and Markdown reports list relationships; HTML reports also draw a static map.
+
+### Dangling-DNS candidates
+
+`INSPECTYN_DNS_DANGLING_CANDIDATE` flags a hostname that may point at an unclaimed resource. It needs one of:
+
+- the response matches a provider's page for a missing or unclaimed resource, such as GitHub Pages, Heroku, Amazon S3, Shopify or Fastly (high);
+- the canonical name points at a provider where unclaimed-resource takeovers have been reported and no A or AAAA address was returned (high);
+- the canonical name points at such a provider and the TLS certificate does not cover the hostname (medium).
+
+Canonical-name evidence needs `--dns-details`. The finding is a review candidate: the provider resource is not contacted, claimed or verified. Go's resolver does not return a canonical name whose target does not exist, so some dangling records only show as missing addresses.
 
 ### security.txt
 
@@ -105,10 +170,15 @@ DNS observations come from the machine's configured resolver. They are not indep
 | DMARC | Direct record presence, duplicates, and selected policy checks |
 | MX | Records returned for the configured hostname |
 | NS / canonical name | Optional resolver queries for the exact configured hostname; no enumeration |
+| Page | Bounded analysis of the response already received; origins, generator and script counts; body not retained |
+| Technologies | Passive identification from headers, cookie names, certificate issuer, page markers and DNS suffixes |
+| Threat context | Optional matching against local KEV, EPSS and exploited-tech files; candidates, not vulnerability claims |
+| Surface map | Graph of related assets from existing evidence; nothing added to scope |
+| Dangling DNS | Review candidates from provider fingerprints, canonical names, missing addresses and certificate mismatch |
 
 SPF is queried at the exact target hostname; DMARC at `_dmarc.<hostname>`. Parent-domain DMARC inheritance and recursive SPF mechanisms are not evaluated. A missing direct record does not establish the effective mail policy or whether a hostname sends mail.
 
-Header presence does not establish policy strength. HTTP checks describe the returned response, including error pages and redirects. Inspectyn does not crawl, discover hosts, scan other ports, authenticate to applications, connect to private endpoints, or execute exploits.
+Header presence does not establish policy strength. HTTP checks describe the returned response, including error pages and redirects. Inspectyn does not crawl, discover hosts, follow redirects or page references, scan other ports, authenticate to applications, connect to private endpoints, download intelligence, or execute exploits.
 
 ## Offline reviews
 
@@ -218,11 +288,46 @@ On Windows PowerShell 5.1, use `| Out-File -Encoding utf8 report.json` instead o
 
 Inspectyn has no telemetry or hosted storage. Offline reviews stay on the machine running them. Live scans contact the configured endpoint and DNS resolver. DNS recon contacts the resolver without connecting to the named endpoints.
 
-Normalized reviews exclude raw request/response bodies, replay commands, complete templates, and URL credentials, paths, and queries. Accepted titles and source labels remain supplied text. Scan and recon reports retain target names, selected headers, DNS observations, certificate metadata, cookie names and attribute flags, and security.txt assessment metadata when requested. Cookie values, raw Set-Cookie headers, security.txt bodies, and contact URIs are not retained. Apply appropriate access controls to reports before sharing them.
+Normalized reviews exclude raw request/response bodies, replay commands, complete templates, and URL credentials, paths, and queries. Accepted titles and source labels remain supplied text. Scan and recon reports retain target names, selected headers, DNS observations, certificate metadata, cookie names and attribute flags, security.txt assessment metadata when requested, page analysis metadata (third-party origins, generator, script counts), technology evidence strings (including identifying header values such as `Server`), redirect destination origins, intel file names and hashes, and the surface map. Cookie values, raw Set-Cookie headers, response bodies, security.txt bodies, contact URIs, and the paths and queries of referenced or redirect URLs are not retained. Apply appropriate access controls to reports before sharing them.
 
 ### Compatibility
 
-`inspectyn-js report` reads schema-version-1 reports from Inspectyn and the former Spectyn name, including native `scan` and `recon` reports. Historical `SPECTYN_` and `spectyn.*` rule IDs and the `spectyn-evidence/1.0` ruleset remain stable. Existing report provenance is preserved.
+`inspectyn-js report` reads schema-version-1 reports from Inspectyn and the former Spectyn name, including native `scan` and `recon` reports. Existing report provenance is preserved, and saved reports are rendered with the rule IDs they contain.
+
+#### Rule ID aliases (0.3.0)
+
+From 0.3.0, native and JavaScript scan rules use the `INSPECTYN_` prefix. Reports produced by 0.2.0 and earlier used `SPECTYN_`. If you filter, suppress or track findings by rule ID, map the old IDs to the new ones below. Only the prefix changed; meaning, severity and state are unchanged. Cookie and security.txt rules were introduced with the `INSPECTYN_` prefix and have no alias.
+
+| 0.2.0 and earlier | 0.3.0 and later |
+| --- | --- |
+| `SPECTYN_CONTENT_TYPE_UNASSESSED` | `INSPECTYN_CONTENT_TYPE_UNASSESSED` |
+| `SPECTYN_CSP_MISSING` | `INSPECTYN_CSP_MISSING` |
+| `SPECTYN_DMARC_INVALID` | `INSPECTYN_DMARC_INVALID` |
+| `SPECTYN_DMARC_MONITORING` | `INSPECTYN_DMARC_MONITORING` |
+| `SPECTYN_DMARC_MULTIPLE` | `INSPECTYN_DMARC_MULTIPLE` |
+| `SPECTYN_DMARC_NOT_OBSERVED` | `INSPECTYN_DMARC_NOT_OBSERVED` |
+| `SPECTYN_DMARC_TEST_MODE` | `INSPECTYN_DMARC_TEST_MODE` |
+| `SPECTYN_DNS_CHECK_INCOMPLETE` | `INSPECTYN_DNS_CHECK_INCOMPLETE` |
+| `SPECTYN_FRAMING_POLICY_BROAD` | `INSPECTYN_FRAMING_POLICY_BROAD` |
+| `SPECTYN_FRAMING_POLICY_MISSING` | `INSPECTYN_FRAMING_POLICY_MISSING` |
+| `SPECTYN_HSTS_DISABLED` | `INSPECTYN_HSTS_DISABLED` |
+| `SPECTYN_HSTS_INVALID` | `INSPECTYN_HSTS_INVALID` |
+| `SPECTYN_HSTS_MISSING` | `INSPECTYN_HSTS_MISSING` |
+| `SPECTYN_HTTP_ERROR_RESPONSE` | `INSPECTYN_HTTP_ERROR_RESPONSE` |
+| `SPECTYN_HTTP_REDIRECT` | `INSPECTYN_HTTP_REDIRECT` |
+| `SPECTYN_NOSNIFF_MISSING_OR_INVALID` | `INSPECTYN_NOSNIFF_MISSING_OR_INVALID` |
+| `SPECTYN_SPF_ALLOW_ALL` | `INSPECTYN_SPF_ALLOW_ALL` |
+| `SPECTYN_SPF_IMPLICIT_NEUTRAL` | `INSPECTYN_SPF_IMPLICIT_NEUTRAL` |
+| `SPECTYN_SPF_INVALID` | `INSPECTYN_SPF_INVALID` |
+| `SPECTYN_SPF_MULTIPLE` | `INSPECTYN_SPF_MULTIPLE` |
+| `SPECTYN_SPF_NOT_OBSERVED` | `INSPECTYN_SPF_NOT_OBSERVED` |
+| `SPECTYN_SPF_SOFT_POLICY` | `INSPECTYN_SPF_SOFT_POLICY` |
+| `SPECTYN_TLS_EXPIRED` | `INSPECTYN_TLS_EXPIRED` |
+| `SPECTYN_TLS_EXPIRING` | `INSPECTYN_TLS_EXPIRING` |
+| `SPECTYN_TLS_EXPIRY_UNKNOWN` | `INSPECTYN_TLS_EXPIRY_UNKNOWN` |
+| `SPECTYN_TLS_INVALID` | `INSPECTYN_TLS_INVALID` |
+
+The offline review workflows keep their `spectyn.*` rule IDs and the `spectyn-evidence/1.0` ruleset.
 
 The JavaScript `init` and `scan` commands remain available as `inspectyn-js init` and `inspectyn-js scan`. They keep the earlier sequential implementation and do not accept the native `--list`, `--concurrency`, `--dns-details`, `--security-txt`, or `recon` interface. Saved native reports retain their added metadata when rendered by `inspectyn-js report`.
 

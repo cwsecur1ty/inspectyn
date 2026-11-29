@@ -68,6 +68,8 @@ func IsPublicAddress(value string) bool {
 	return true
 }
 
+const tlsHostnameMismatch = "The TLS certificate does not match the requested hostname."
+
 type networkFailure struct{ code, message string }
 
 func (e *networkFailure) Error() string { return e.message }
@@ -90,7 +92,7 @@ func safeNetworkError(target string, err error) CheckError {
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netError) && netError.Timeout()):
 		return CheckError{Target: target, Code: "ETIMEDOUT", Message: "The network operation exceeded its deadline."}
 	case errors.As(err, &hostname):
-		return CheckError{Target: target, Code: "TLS_CERTIFICATE_INVALID", Message: "The TLS certificate does not match the requested hostname."}
+		return CheckError{Target: target, Code: "TLS_CERTIFICATE_INVALID", Message: tlsHostnameMismatch}
 	case errors.As(err, &invalid):
 		if invalid.Reason == x509.Expired && time.Now().After(invalid.Cert.NotAfter) {
 			return CheckError{Target: target, Code: "TLS_CERTIFICATE_INVALID", Message: "The TLS certificate has expired."}
@@ -329,10 +331,20 @@ func (c *Collector) requestResponse(ctx context.Context, target, address string)
 	return response, cleanup, nil
 }
 
-func (c *Collector) request(ctx context.Context, target, address string) (*HTTPObservation, *TLSObservation, error) {
+type endpointResult struct {
+	HTTP     *HTTPObservation
+	TLS      *TLSObservation
+	Page     *PageObservation
+	features *pageFeatures
+	headers  http.Header
+}
+
+var pageReadableType = regexp.MustCompile(`(?i)^(?:text/html|application/xhtml\+xml|text/plain|text/xml|application/xml)\s*(?:;|$)`)
+
+func (c *Collector) request(ctx context.Context, target, address string, readBody bool) (*endpointResult, error) {
 	response, cleanup, err := c.requestResponse(ctx, target, address)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer cleanup()
 	headers := make(map[string][]string)
@@ -342,7 +354,80 @@ func (c *Collector) request(ctx context.Context, target, address string) (*HTTPO
 			headers[lower] = append([]string{}, values...)
 		}
 	}
-	return &HTTPObservation{Status: response.StatusCode, Headers: headers, Cookies: CaptureCookies(response.Header)}, observeTLS(response.TLS), nil
+	result := &endpointResult{
+		HTTP:    &HTTPObservation{Status: response.StatusCode, Headers: headers, Cookies: CaptureCookies(response.Header)},
+		TLS:     observeTLS(response.TLS),
+		headers: response.Header.Clone(),
+	}
+	base, _ := url.Parse(target)
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		result.HTTP.Redirect = observeRedirect(base, response.Header.Values("Location"))
+	}
+	if readBody {
+		result.Page, result.features = readPage(ctx, response, base)
+	} else {
+		result.Page = skippedPage("DISABLED")
+	}
+	return result, nil
+}
+
+// observeRedirect keeps the destination origin only. Paths and queries can
+// carry tokens, and the destination is not contacted.
+func observeRedirect(base *url.URL, locations []string) *RedirectObservation {
+	if len(locations) == 0 {
+		return &RedirectObservation{Status: "missing"}
+	}
+	if len(locations) > 1 {
+		return &RedirectObservation{Status: "ambiguous"}
+	}
+	destination := resolvePageURL(base, locations[0])
+	if destination == nil {
+		return &RedirectObservation{Status: "unsupported"}
+	}
+	host := strings.ToLower(destination.Hostname())
+	if net.ParseIP(host) != nil && !IsPublicAddress(host) {
+		return &RedirectObservation{Status: "non-public", SameHost: false}
+	}
+	origin := destination.Scheme + "://" + strings.ToLower(destination.Host)
+	return &RedirectObservation{Status: "recorded", Origin: origin, SameHost: host == strings.ToLower(base.Hostname())}
+}
+
+// readPage reads at most maxPageBytes of the response already received. It
+// never issues another request and never follows references in the content.
+func readPage(ctx context.Context, response *http.Response, base *url.URL) (*PageObservation, *pageFeatures) {
+	switch {
+	case response.StatusCode < 200 || response.StatusCode == http.StatusNoContent || response.StatusCode == http.StatusNotModified:
+		return skippedPage("NO_CONTENT"), nil
+	case response.StatusCode >= 300 && response.StatusCode < 400:
+		return skippedPage("REDIRECT"), nil
+	}
+	contentTypes := response.Header.Values("Content-Type")
+	if len(contentTypes) != 1 || !pageReadableType.MatchString(contentTypes[0]) {
+		return skippedPage("UNSUPPORTED_CONTENT_TYPE"), nil
+	}
+	if encoding := strings.TrimSpace(response.Header.Get("Content-Encoding")); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return skippedPage("ENCODED"), nil
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxPageBytes+1))
+	if err != nil {
+		code := safeNetworkError("", err).Code
+		if ctx.Err() != nil {
+			code = safeNetworkError("", ctx.Err()).Code
+		}
+		return &PageObservation{Status: "error", Reason: code, BytesRead: len(body), ThirdPartyOrigins: []OriginReference{}}, nil
+	}
+	truncated := len(body) > maxPageBytes
+	if truncated {
+		body = body[:maxPageBytes]
+	}
+	if strings.HasPrefix(strings.ToLower(contentTypes[0]), "text/html") || strings.HasPrefix(strings.ToLower(contentTypes[0]), "application/xhtml") {
+		return analyzePage(body, truncated, base)
+	}
+	page := &PageObservation{Status: "analyzed", Reason: "TEXT_ONLY", BytesRead: len(body), ThirdPartyOrigins: []OriginReference{}}
+	if truncated {
+		page.Status = "truncated"
+	}
+	return page, &pageFeatures{Body: body, Meta: map[string]string{}}
 }
 
 func (c *Collector) requestSecurityTXT(ctx context.Context, target, address string, now time.Time) (*SecurityTXTObservation, error) {
@@ -434,19 +519,31 @@ func (c *Collector) Collect(ctx context.Context, target string, config Config, k
 		errorsFound = append(errorsFound, CheckError{Target: normalized, Code: "DNS_NO_ADDRESS", Message: "No A or AAAA address was returned."})
 	}
 	if kind == "recon" || addressFailure || len(observation.Addresses) == 0 {
+		if technologies := detectTechnologies(endpointSignals(observation, nil)); len(technologies) > 0 {
+			observation.Technologies = technologies
+		}
 		return observation, errorsFound
 	}
 	for _, address := range observation.Addresses {
 		if !IsPublicAddress(address) {
+			if technologies := detectTechnologies(endpointSignals(observation, nil)); len(technologies) > 0 {
+				observation.Technologies = technologies
+			}
 			return observation, append(errorsFound, CheckError{Target: normalized, Code: "DESTINATION_BLOCKED", Message: "The hostname resolves to a private, reserved or unsupported address; no HTTPS request was made."})
 		}
 	}
 	observation.Address = observation.Addresses[0]
 	httpCtx, cancelHTTP := context.WithTimeout(ctx, timeout)
-	observation.HTTP, observation.TLS, err = c.request(httpCtx, normalized, observation.Address)
+	result, err := c.request(httpCtx, normalized, observation.Address, !config.NoBody)
 	cancelHTTP()
 	if err != nil {
 		errorsFound = append(errorsFound, safeNetworkError(normalized, err))
+		result = nil
+	} else {
+		observation.HTTP, observation.TLS, observation.Page = result.HTTP, result.TLS, result.Page
+	}
+	if technologies := detectTechnologies(endpointSignals(observation, result)); len(technologies) > 0 {
+		observation.Technologies = technologies
 	}
 	if config.SecurityTXT {
 		securityURL := "https://" + u.Host + "/.well-known/security.txt"
@@ -458,4 +555,37 @@ func (c *Collector) Collect(ctx context.Context, target string, config Config, k
 		}
 	}
 	return observation, errorsFound
+}
+
+// endpointSignals gathers transient fingerprint inputs. The response may be
+// nil for recon or failed requests; DNS evidence is still used.
+func endpointSignals(observation Observation, result *endpointResult) techSignals {
+	signals := techSignals{Headers: http.Header{}}
+	if dns := observation.DNS; dns != nil {
+		if dns.CNAME != nil {
+			signals.CNAME = dns.CNAME.Records
+		}
+		if dns.NS != nil {
+			signals.NS = dns.NS.Records
+		}
+		for _, record := range dns.MX.Records {
+			if _, host, ok := strings.Cut(record, " "); ok {
+				signals.MX = append(signals.MX, host)
+			}
+		}
+	}
+	if result == nil {
+		return signals
+	}
+	signals.Headers = result.headers
+	signals.Page = result.features
+	if result.TLS != nil {
+		signals.CertIssuer = result.TLS.Issuer
+	}
+	if result.HTTP != nil && result.HTTP.Cookies != nil {
+		for _, cookie := range result.HTTP.Cookies.Items {
+			signals.CookieNames = append(signals.CookieNames, cookie.Name)
+		}
+	}
+	return signals
 }

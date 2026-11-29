@@ -151,7 +151,7 @@ func TestExpandedChecksContributeFindingsAndCoverage(t *testing.T) {
 	seenCookie, seenDNS := false, false
 	for _, finding := range report.Findings {
 		seenCookie = seenCookie || finding.RuleID == "INSPECTYN_COOKIE_SECURE_MISSING"
-		seenDNS = seenDNS || (finding.RuleID == "SPECTYN_DNS_CHECK_INCOMPLETE" && strings.Contains(finding.Evidence, "NS"))
+		seenDNS = seenDNS || (finding.RuleID == "INSPECTYN_DNS_CHECK_INCOMPLETE" && strings.Contains(finding.Evidence, "NS"))
 	}
 	if !seenCookie || !seenDNS {
 		t.Fatalf("new checks did not feed report findings: %+v", report.Findings)

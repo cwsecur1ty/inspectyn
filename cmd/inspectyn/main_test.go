@@ -165,3 +165,39 @@ func TestAdditionalChecksFlagsAndConfiguration(t *testing.T) {
 		}
 	}
 }
+
+type capturingCollector struct{ config *inspect.Config }
+
+func (c capturingCollector) Collect(_ context.Context, target string, config inspect.Config, _ string) (inspect.Observation, []inspect.CheckError) {
+	*c.config = config
+	return inspect.Observation{}, []inspect.CheckError{{Target: target, Code: "TEST_NETWORK_DISABLED", Message: "No collector is configured for this command test."}}
+}
+
+func TestIntelAndPageFlags(t *testing.T) {
+	dir := t.TempDir()
+	kev := filepath.Join(dir, "kev.json")
+	if err := os.WriteFile(kev, []byte(`{"dateReleased":"2026-11-28","vulnerabilities":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var seen inspect.Config
+	var stdout, stderr bytes.Buffer
+	code := runWithCollector(context.Background(), []string{"scan", "--target", "https://example.com", "--no-body", "--kev", kev, "--intel-max-age", "30", "--format", "json"}, &stdout, &stderr, capturingCollector{&seen})
+	if code != 2 || !seen.NoBody || seen.Intel == nil || seen.Intel.KEV != kev || seen.Intel.MaxAgeDays != 30 {
+		t.Fatalf("flags not applied: code=%d config=%+v stderr=%s", code, seen, stderr.String())
+	}
+	var report map[string]any
+	if json.Unmarshal(stdout.Bytes(), &report) != nil || report["threatContext"] == nil {
+		t.Fatalf("threat context missing: %s", stdout.String())
+	}
+	for _, args := range [][]string{
+		{"scan", "--target", "https://example.com", "--kev", filepath.Join(dir, "missing.json")},
+		{"scan", "--target", "https://example.com", "--intel-max-age", "0", "--kev", kev},
+		{"scan", "--target", "https://example.com", "--intel-max-age", "5"},
+		{"scan", "--target", "https://example.com", "--epss", kev},
+	} {
+		code, out, errOut := invoke(args...)
+		if code != 2 || out != "" || errOut == "" || strings.Contains(errOut, dir) {
+			t.Fatalf("%v => %d %q %q", args, code, out, errOut)
+		}
+	}
+}

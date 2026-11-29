@@ -1,7 +1,7 @@
 <div align="center">
 
 <h1>Inspectyn</h1>
-<p><strong>TLS, HTTP and DNS checks</strong></p>
+<p><strong>External exposure checks with threat context</strong></p>
 
 [![CI](https://github.com/cwsecur1ty/inspectyn/actions/workflows/ci.yml/badge.svg)](https://github.com/cwsecur1ty/inspectyn/actions/workflows/ci.yml)
 [![Go >=1.24](https://img.shields.io/badge/Go-%3E%3D1.24-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -17,11 +17,17 @@
 
 </div>
 
-Inspectyn checks TLS certificates, HTTP security headers, and DNS records. It also reviews Nuclei results and matches supplied inventory against CVE records.
+Inspectyn answers three questions about endpoints you are authorized to assess: what is exposed, whether any of it is being actively exploited, and how it connects to the rest of your attack surface. It does this passively, from one HTTPS response per endpoint and DNS, and never overclaims: every result is an observation, a review candidate, or an explicit gap.
 
-The native Go binary handles scanning and DNS recon. The optional JavaScript command handles offline evidence review and saved reports. Scanning does not require Node.js.
+- **Exposure checks**: TLS certificates and connection details, HTTP security headers, cookie attributes, SPF, DMARC, MX, NS and canonical names, and `security.txt`.
+- **Technology identification**: products, frameworks, edge appliances, CDNs, WAFs and hosting providers, identified from headers, cookie names, certificate issuers, page markers and DNS. The response body is read once, up to 512 KiB, and never kept.
+- **Threat context**: matches what was observed against your local CISA KEV, FIRST EPSS and `exploited-tech.v1` files, compares versions with affected ranges where the intel has them, and records each source's hash and age. Nothing is downloaded.
+- **Attack-surface map**: hosts, addresses, aliases, certificates and the other names they cover, providers, technologies, third-party script origins and redirect destinations, as a graph. Related assets are recorded, never scanned.
+- **Dangling-DNS candidates**: hostnames whose canonical name, missing address, certificate mismatch or response suggests an unclaimed provider resource.
 
-The local 0.3.0 development version adds certificate details, cookie attribute checks, optional NS and canonical-name lookups, and an optional `security.txt` check. These additions and the local web interface are not included in the published v0.2.0 release.
+The native Go binary handles scanning, DNS recon and threat context. The optional local web console runs scans from a browser and draws the surface map. The optional JavaScript command handles offline evidence review and saved reports. Scanning does not require Node.js.
+
+The local 0.3.0 development version adds these capabilities, certificate details, cookie checks, optional NS and canonical-name lookups, the `security.txt` check and the web console. They are not included in the published v0.2.0 release. See the [changelog](CHANGELOG.md).
 
 ## Install
 
@@ -70,7 +76,13 @@ inspectyn init --target https://your-domain.com --out inspectyn.json
 inspectyn scan --config inspectyn.json --format html --out scan.html
 ```
 
-`scan` checks one response per public HTTPS endpoint on port 443. Certificate details and cookie attributes are collected from that response. `recon` queries A, AAAA, SPF, DMARC, and MX records for exact names without connecting to the endpoints. Neither command enumerates hosts, crawls, follows redirects, or runs exploits.
+`scan` checks one response per public HTTPS endpoint on port 443. Certificate details, cookie attributes, technologies and page references are collected from that response; a redirect's destination is recorded but not requested. `recon` queries A, AAAA, SPF, DMARC, and MX records for exact names without connecting to the endpoints. Neither command enumerates hosts, crawls, follows redirects, downloads intelligence, or runs exploits.
+
+Add threat context from local intelligence files:
+
+```sh
+inspectyn scan -u https://your-domain.com --dns-details --kev known_exploited_vulnerabilities.json --epss epss_scores.csv
+```
 
 Include additional DNS records and request the origin's `/.well-known/security.txt`:
 
@@ -93,6 +105,11 @@ The `security.txt` option makes one additional HTTPS request per target. Cookie 
 | `--no-dns` | Skip SPF, DMARC, and MX queries; address resolution still runs |
 | `--dns-details` | Also query NS and the resolver's canonical name |
 | `--security-txt` | Check `/.well-known/security.txt`; scan only, one extra request |
+| `--no-body` | Skip page analysis of the response already received |
+| `--kev` | Local CISA KEV catalogue JSON for threat context |
+| `--epss` | Local FIRST EPSS CSV for threat context |
+| `--intel` | Local `exploited-tech.v1` feed JSON for threat context |
+| `--intel-max-age` | Days before an intel snapshot is flagged stale, `1–3650`; default `14` |
 | `--format` | `text`, `json`, `markdown`, or `html`; default `text` |
 | `--out` | Write a new file instead of stdout |
 | `--fail-on` | `info`, `low`, `medium`, `high`, `critical`, or `none`; default `high` |
@@ -129,7 +146,11 @@ inspectyn-js report scan.json --format html --out scan.html
 
 ## Optional Local Web Interface
 
-The local `inspectyn-web` development scaffold adds a browser form for native `scan` and `recon` commands, job cancellation, and report downloads. Build it separately and run it alongside the CLI; no Node.js or frontend build is required.
+The local `inspectyn-web` console runs native `scan` and `recon` commands from a browser, with findings, a threat context view, an interactive attack-surface map, raw observations, cancellation, and report downloads. Build it separately and run it alongside the CLI; no Node.js or frontend build is required.
+
+```sh
+./inspectyn-web --cli ./inspectyn --kev known_exploited_vulnerabilities.json --epss epss_scores.csv
+```
 
 It listens only on `127.0.0.1`, retains recent jobs in memory, and preserves the CLI's public HTTPS and exact-name DNS scope. This addition is not part of the published v0.2.0 release. See [local web setup and boundaries](docs/web.md).
 
@@ -148,6 +169,7 @@ It listens only on `127.0.0.1`, retains recent jobs in memory, and preserves the
 ## Documentation
 
 - [Configuration, check coverage, and limits](docs/usage.md#configuration)
+- [Page analysis, threat context, surface map and dangling DNS](docs/usage.md#page-analysis-and-technologies)
 - [Offline reviews](docs/usage.md#offline-reviews)
 - [Docker](docs/usage.md#docker)
 - [Data handling and compatibility](docs/usage.md#data-handling)

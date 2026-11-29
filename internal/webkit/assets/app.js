@@ -62,11 +62,12 @@ async function api(path, options = {}) {
 
 function updateMode() {
   const recon = currentKind() === 'recon';
-  byId('mode-help').textContent = recon ? 'DNS records for exact names. No endpoint connections or host enumeration.' : 'TLS, response headers, and cookie attributes. Redirects are not followed.';
+  byId('mode-help').textContent = recon ? 'DNS records for exact names. No endpoint connections or host enumeration.' : 'TLS, headers, cookies, technologies and page references from one response. Redirects are recorded, not followed.';
   byId('target-help').textContent = recon ? 'One hostname or HTTPS origin per line. No endpoint paths.' : 'One authorized HTTPS URL per line. Public hosts on port 443 only.';
   byId('targets').placeholder = recon ? 'your-domain.com\napi.your-domain.com' : 'https://your-domain.com\nhttps://api.your-domain.com/health';
   byId('security-txt').disabled = recon;
   if (recon) byId('security-txt').checked = false;
+  byId('page-analysis').disabled = recon;
   clearTargetError();
   updateFormState();
 }
@@ -325,7 +326,10 @@ function renderObservations(report) {
         } else body.append(make('p', 'field-help', result.status === 'skipped' ? 'Not requested.' : result.status === 'error' ? `Lookup failed${result.error ? ` (${displayText(result.error)})` : ''}.` : 'No records returned.'));
       }
     }
+    if (observation.http?.redirect) body.append(renderRedirect(observation.http.redirect));
     if (observation.securityTxt) body.append(renderSecurityTXT(observation.securityTxt));
+    if (observation.page) body.append(renderPage(observation.page));
+    if (observation.technologies?.length) body.append(make('h4', '', 'Technologies'), technologyList(observation.technologies));
     body.append(rawContext('Raw observation', observation));
     detail.append(summary, body);
     return detail;
@@ -335,9 +339,279 @@ function renderObservations(report) {
   byId('observations-list').replaceChildren(...nodes);
 }
 
+const pageReasons = { DISABLED: 'Page analysis was turned off for this run.', NO_CONTENT: 'The response had no content to analyze.', REDIRECT: 'Redirect responses are not analyzed.', UNSUPPORTED_CONTENT_TYPE: 'The response is not HTML or text.', ENCODED: 'The response used a content encoding and was not decoded.', TEXT_ONLY: 'Text response: checked for provider markers only.' };
+const redirectStatus = { recorded: 'Destination recorded; not requested', missing: 'No Location header', ambiguous: 'Multiple Location headers', unsupported: 'Unsupported destination', 'non-public': 'Destination is a non-public address' };
+
+function renderIntelOption(intel) {
+  const checkbox = byId('intel');
+  const sources = Array.isArray(intel?.sources) ? intel.sources : [];
+  checkbox.disabled = !intel?.available;
+  checkbox.checked = Boolean(intel?.available);
+  if (!sources.length) { byId('intel-help').textContent = 'No intel files loaded. Start inspectyn-web with --kev, --epss or --intel.'; return; }
+  byId('intel-help').textContent = `Loaded: ${sources.map(source => `${source.kind} ${source.file}${source.snapshotDate ? ` (${source.snapshotDate.slice(0, 10)})` : ''}${source.stale ? ', stale' : ''}`).join('; ')}. Read locally; nothing is downloaded.`;
+}
+
+function renderRedirect(redirect) {
+  const entries = [['Status', redirectStatus[redirect.status] || displayText(redirect.status)]];
+  if (redirect.origin) entries.push(['Destination origin', redirect.origin], ['Same host', yesNo(redirect.sameHost)]);
+  const section = make('div');
+  section.append(make('h4', '', 'Redirect'), detailList(entries));
+  return section;
+}
+
+function renderPage(page) {
+  const section = make('div', 'page-observation');
+  const entries = [['Status', ({ analyzed: 'Analyzed', truncated: 'Analyzed (first 512 KiB)', skipped: 'Not analyzed', error: 'Read failed' })[page.status] || displayText(page.status)]];
+  if (page.reason) entries.push(['Detail', pageReasons[page.reason] || displayText(page.reason)]);
+  if (page.bytesRead) entries.push(['Bytes read', page.bytesRead.toLocaleString()]);
+  if (page.generator) entries.push(['Generator', page.generator]);
+  if (page.externalScripts) entries.push(['External scripts', `${page.externalScripts} (${page.externalScriptsWithIntegrity ?? 0} with integrity)`]);
+  section.append(make('h4', '', 'Page analysis'), detailList(entries));
+  const origins = Array.isArray(page.thirdPartyOrigins) ? page.thirdPartyOrigins : [];
+  if (origins.length) {
+    const list = make('ul', 'origin-list');
+    list.append(...origins.map(origin => { const item = make('li'); item.append(make('code', '', origin.origin), make('span', 'quiet', ` ${(origin.kinds || []).join(', ')} · ${countLabel(origin.count ?? 0, 'reference')}`)); return item; }));
+    section.append(make('p', 'field-help', `Third-party origins referenced${page.originsTruncated ? ' (limit reached)' : ''}:`), list);
+  }
+  return section;
+}
+
+function technologyList(technologies) {
+  const list = make('ul', 'tech-list');
+  for (const technology of technologies) {
+    const item = make('li', 'tech-item');
+    const name = make('span', 'tech-name', `${technology.name}${technology.version ? ` ${technology.version}` : ''}`);
+    const meta = make('span', 'tech-meta', `${technology.category} · ${technology.confidence} confidence`);
+    item.append(name, meta);
+    if (Array.isArray(technology.evidence) && technology.evidence.length) item.append(make('span', 'tech-evidence', technology.evidence.join(' · ')));
+    list.append(item);
+  }
+  return list;
+}
+
+function statTiles(entries) {
+  const row = make('div', 'stat-row');
+  for (const [label, value, tone] of entries) {
+    const tile = make('div', 'stat');
+    if (tone) tile.dataset.tone = tone;
+    tile.append(make('span', 'stat-value', value), make('span', 'stat-label', label));
+    row.append(tile);
+  }
+  return row;
+}
+
+const assessmentLabels = { 'in-range': 'Version in affected range', 'not-assessable': 'Version not assessable', 'outside-range': 'Outside affected ranges' };
+
+function renderThreat(report) {
+  const nodes = [];
+  const threat = report.threatContext;
+  const groups = (Array.isArray(report.observations) ? report.observations : []).filter(observation => observation.technologies?.length);
+  if (!threat) {
+    nodes.push(make('p', 'notice', state.session?.intel?.available ? 'Threat intel was not applied to this run. Tick "Apply threat intel" in Run options to match technologies against your loaded files.' : 'No threat intel was applied. Start inspectyn-web with --kev, --epss or --intel to match observed technologies against local KEV, EPSS or exploited-tech files.'));
+  } else {
+    const summary = threat.summary ?? {};
+    nodes.push(make('p', 'field-help threat-statement', threat.statement));
+    nodes.push(statTiles([['Candidates', summary.candidates ?? 0], ['Version in range', summary.inRange ?? 0, summary.inRange ? 'alert' : ''], ['Not assessable', summary.notAssessable ?? 0], ['KEV listed', summary.kev ?? 0], ['Ransomware use known', summary.knownRansomware ?? 0, summary.knownRansomware ? 'alert' : ''], ['Stale sources', summary.staleSources ?? 0, summary.staleSources ? 'warn' : '']]));
+    const sources = make('details', 'raw-context threat-sources');
+    sources.append(make('summary', '', `Intel sources (${threat.sources?.length ?? 0})`));
+    sources.append(detailList((threat.sources ?? []).map(source => [`${source.kind}`, `${source.file}\nSnapshot: ${source.snapshotDate || 'not dated'}${source.ageDays !== undefined ? ` (${source.ageDays} days old)` : ''}${source.stale ? ' — STALE' : ''}\nEntries: ${source.entries}\nSHA-256: ${source.sha256}`])));
+    nodes.push(sources);
+    const candidates = Array.isArray(threat.candidates) ? threat.candidates : [];
+    if (!candidates.length) nodes.push(make('p', 'result-empty', 'No observed technology matched the supplied intel. This does not establish that the endpoints are free of exploited vulnerabilities.'));
+    for (const candidate of candidates) {
+      const card = make('details', 'candidate');
+      card.dataset.assessment = candidate.assessment;
+      const summaryRow = make('summary');
+      const heading = make('span', 'candidate-heading');
+      heading.append(make('span', 'candidate-badge', assessmentLabels[candidate.assessment] || candidate.assessment), make('span', 'candidate-cve', candidate.cve), make('span', 'candidate-tech', `${candidate.technology}${candidate.version ? ` ${candidate.version}` : ''}`));
+      const tags = make('span', 'candidate-tags');
+      if (candidate.kev) tags.append(make('span', 'tag', `KEV${candidate.kev.knownRansomwareUse === 'Known' ? ' · ransomware' : ''}`));
+      if (candidate.epss) tags.append(make('span', 'tag', `EPSS ${Number(candidate.epss.score).toFixed(2)}`));
+      if (candidate.actors?.length) tags.append(make('span', 'tag', candidate.actors.map(actor => actor.name).join(', ')));
+      summaryRow.append(heading, tags, make('span', 'finding-target', candidate.target));
+      const body = make('div', 'finding-detail');
+      const entries = [];
+      if (candidate.vulnerability) entries.push(['Vulnerability', candidate.vulnerability]);
+      entries.push(['Intel names', `${candidate.intelVendor} / ${candidate.intelProduct}`], ['Match', candidate.method === 'cpe' ? 'CPE vendor and product' : 'Vendor and product name'], ['Assessment', candidate.assessmentReason]);
+      if (candidate.affectedVersions?.length) entries.push(['Affected ranges', candidate.affectedVersions.map(range => [range.introduced && `from ${range.introduced}`, range.fixed && `fixed in ${range.fixed}`, range.lastAffected && `last affected ${range.lastAffected}`].filter(Boolean).join(', ')).join('\n')]);
+      if (candidate.kev) entries.push(['KEV', `Added ${candidate.kev.dateAdded || 'date not given'} · ransomware use: ${candidate.kev.knownRansomwareUse || 'not stated'}`]);
+      if (candidate.epss) entries.push(['EPSS', `${Number(candidate.epss.score).toFixed(4)} (percentile ${(Number(candidate.epss.percentile) * 100).toFixed(1)})${candidate.epss.date ? ` · ${candidate.epss.date.slice(0, 10)}` : ''}`]);
+      if (candidate.actors?.length) entries.push(['Actors', candidate.actors.map(actor => `${actor.name}${actor.attribution?.state ? ` (${actor.attribution.state}${actor.attribution.source ? `, ${actor.attribution.source}` : ''})` : ''}`).join('\n')]);
+      if (candidate.briefing) entries.push(['Briefing', candidate.briefing]);
+      body.append(detailList(entries));
+      card.append(summaryRow, body);
+      nodes.push(card);
+    }
+  }
+  if (groups.length) {
+    nodes.push(make('h4', 'section-heading', 'Technologies observed'));
+    nodes.push(make('p', 'field-help', 'Identified passively from the response already received and DNS answers. These are observations, not vulnerability claims.'));
+    for (const observation of groups) {
+      const group = make('div', 'tech-group');
+      group.append(make('p', 'tech-target', observation.url || observation.hostname), technologyList(observation.technologies));
+      nodes.push(group);
+    }
+  } else if (report.kind === 'scan') nodes.push(make('p', 'field-help', 'No technologies were identified from the available evidence.'));
+  byId('threat-list').replaceChildren(...nodes);
+}
+
+// Surface map: deterministic layered layout drawn as SVG with DOM APIs only.
+const SVG = 'http://www.w3.org/2000/svg';
+const svgNode = (tag, attributes = {}) => { const node = document.createElementNS(SVG, tag); for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value)); return node; };
+const surfaceColumns = [['provider', 'nameserver', 'mailserver'], ['host'], ['address', 'alias', 'certificate'], ['technology', 'origin', 'name']];
+const surfaceTypeLabels = { host: 'Hosts in scope', provider: 'Providers', nameserver: 'Nameservers', mailserver: 'Mail servers', address: 'Addresses', alias: 'DNS aliases', certificate: 'Certificates', technology: 'Technologies', origin: 'Third-party origins', name: 'Related names' };
+const edgeLabels = { 'resolves-to': 'resolves to', aliases: 'is an alias of', presents: 'presents', covers: 'covers', 'delegated-to': 'is delegated to', 'mail-via': 'receives mail via', 'served-by': 'is served by', 'protected-by': 'is protected by', 'hosted-on': 'is hosted on', 'dns-by': 'uses DNS from', 'mail-by': 'uses mail from', 'certificate-by': 'has a certificate from', runs: 'runs', 'loads-from': 'loads content from', 'redirects-to': 'redirects to' };
+const surfaceState = { report: null, hidden: new Set(), selected: null, signature: '' };
+
+function renderSurface(report) {
+  const surface = report.surface;
+  const canvas = byId('surface-canvas');
+  if (!surface || !Array.isArray(surface.nodes) || !surface.nodes.length) {
+    byId('surface-summary').replaceChildren(make('p', 'result-empty', 'No surface relationships were recorded for this run.'));
+    byId('surface-highlights').replaceChildren();
+    byId('surface-filters').replaceChildren();
+    canvas.replaceChildren();
+    return;
+  }
+  const signature = `${state.selected}:${surface.nodes.length}:${surface.edges.length}`;
+  if (surfaceState.signature !== signature) {
+    surfaceState.signature = signature;
+    surfaceState.selected = null;
+    surfaceState.hidden = new Set();
+    const counts = {};
+    for (const node of surface.nodes) counts[node.type] = (counts[node.type] ?? 0) + 1;
+    if ((counts.name ?? 0) > 40) surfaceState.hidden.add('name');
+    renderSurfaceDetail();
+  }
+  surfaceState.report = report;
+  const summary = surface.summary ?? {};
+  byId('surface-summary').replaceChildren(statTiles([['Hosts', summary.hosts ?? 0], ['Addresses', summary.addresses ?? 0], [summary.sharedCertificates ? `Certificates (${summary.sharedCertificates} shared)` : 'Certificates', summary.certificates ?? 0], ['Providers', summary.providers ?? 0], ['Technologies', summary.technologies ?? 0], ['Third-party origins', summary.thirdPartyOrigins ?? 0], ['Related names', summary.relatedNames ?? 0], ['Dangling candidates', summary.danglingCandidates ?? 0, summary.danglingCandidates ? 'alert' : '']]));
+  byId('surface-highlights').replaceChildren(...(surface.highlights ?? []).map(highlight => make('li', '', highlight)));
+  renderSurfaceFilters(surface);
+  drawSurface();
+}
+
+function renderSurfaceFilters(surface) {
+  const counts = {};
+  for (const node of surface.nodes) counts[node.type] = (counts[node.type] ?? 0) + 1;
+  const fieldset = byId('surface-filters');
+  const legend = make('legend', 'sr-only', 'Show node types');
+  const chips = Object.keys(surfaceTypeLabels).filter(type => counts[type]).map(type => {
+    const label = make('label', `filter-chip type-${type}`);
+    const input = make('input');
+    input.type = 'checkbox';
+    input.checked = !surfaceState.hidden.has(type);
+    input.addEventListener('change', () => { if (input.checked) surfaceState.hidden.delete(type); else surfaceState.hidden.add(type); drawSurface(); });
+    label.append(input, make('span', 'swatch'), make('span', '', `${surfaceTypeLabels[type]} (${counts[type]})`));
+    return label;
+  });
+  fieldset.replaceChildren(legend, ...chips);
+  if (surface.truncated) fieldset.append(make('span', 'quiet', 'The map reached its size limit; the JSON report lists what was kept.'));
+}
+
+function drawSurface() {
+  const surface = surfaceState.report?.surface;
+  if (!surface) return;
+  const visible = surface.nodes.filter(node => !surfaceState.hidden.has(node.type));
+  const visibleIds = new Set(visible.map(node => node.id));
+  const edges = surface.edges.filter(edge => visibleIds.has(edge.from) && visibleIds.has(edge.to));
+  const columnOf = {};
+  surfaceColumns.forEach((types, index) => types.forEach(type => { columnOf[type] = index; }));
+  const columns = surfaceColumns.map(() => []);
+  for (const node of visible) if (columnOf[node.type] !== undefined) columns[columnOf[node.type]].push(node);
+  const neighbours = new Map();
+  for (const edge of edges) {
+    if (!neighbours.has(edge.from)) neighbours.set(edge.from, []);
+    if (!neighbours.has(edge.to)) neighbours.set(edge.to, []);
+    neighbours.get(edge.from).push(edge.to);
+    neighbours.get(edge.to).push(edge.from);
+  }
+  const order = new Map();
+  columns[1].sort((a, b) => a.label.localeCompare(b.label)).forEach((node, index) => order.set(node.id, index / Math.max(1, columns[1].length - 1)));
+  const barycentre = node => { const values = (neighbours.get(node.id) ?? []).map(id => order.get(id)).filter(value => value !== undefined); return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 2; };
+  for (const index of [0, 2, 3]) {
+    const typeRank = type => surfaceColumns[index].indexOf(type);
+    columns[index].sort((a, b) => typeRank(a.type) - typeRank(b.type) || barycentre(a) - barycentre(b) || a.label.localeCompare(b.label));
+    columns[index].forEach((node, position) => order.set(node.id, position / Math.max(1, columns[index].length - 1)));
+  }
+  const rowHeight = 28, top = 44, columnWidth = 245, width = columnWidth * 4 + 20;
+  const height = top + Math.max(1, ...columns.map(column => column.length)) * rowHeight + 20;
+  const position = new Map();
+  columns.forEach((column, index) => {
+    const offset = (Math.max(...columns.map(c => c.length)) - column.length) * rowHeight / 2;
+    column.forEach((node, row) => position.set(node.id, { x: index * columnWidth + 16, y: top + offset + row * rowHeight }));
+  });
+  const svg = svgNode('svg', { viewBox: `0 0 ${width} ${height}`, class: 'surface-svg', role: 'group', 'aria-label': 'Attack surface map' });
+  ['Providers and DNS', 'Hosts in scope', 'Addresses, aliases, certificates', 'Technologies, origins, names'].forEach((heading, index) => {
+    const label = svgNode('text', { x: index * columnWidth + 16, y: 20, class: 'column-heading' });
+    label.textContent = heading;
+    svg.append(label);
+  });
+  const edgeLayer = svgNode('g', { class: 'edges' });
+  const nodeLayer = svgNode('g', { class: 'nodes' });
+  const selected = surfaceState.selected;
+  const linked = new Set(selected ? [selected, ...(neighbours.get(selected) ?? [])] : []);
+  for (const edge of edges) {
+    const from = position.get(edge.from), to = position.get(edge.to);
+    if (!from || !to) continue;
+    const middle = (from.x + to.x) / 2;
+    const path = svgNode('path', { d: `M${from.x} ${from.y} C${middle} ${from.y} ${middle} ${to.y} ${to.x} ${to.y}`, class: `edge edge-${edge.type}${selected && (edge.from === selected || edge.to === selected) ? ' active' : selected ? ' dim' : ''}` });
+    const title = svgNode('title');
+    title.textContent = edgeLabels[edge.type] || edge.type;
+    path.append(title);
+    edgeLayer.append(path);
+  }
+  for (const node of visible) {
+    const point = position.get(node.id);
+    if (!point) continue;
+    const classes = ['node', `type-${node.type}`];
+    if (node.attributes?.dangling) classes.push('dangling');
+    if (node.type === 'origin' && node.attributes?.scheme === 'http') classes.push('insecure');
+    if (selected && !linked.has(node.id)) classes.push('dim');
+    if (node.id === selected) classes.push('selected');
+    const group = svgNode('g', { class: classes.join(' '), tabindex: 0, role: 'button', 'aria-label': `${surfaceTypeLabels[node.type] || node.type}: ${displayText(node.label)}`, transform: `translate(${point.x} ${point.y})` });
+    group.append(svgNode('circle', { r: node.type === 'host' ? 7 : 5 }));
+    const label = svgNode('text', { x: 12, y: 4 });
+    const textValue = displayText(node.label);
+    label.textContent = textValue.length > 28 ? `${textValue.slice(0, 27)}…` : textValue;
+    group.append(label);
+    const choose = () => { surfaceState.selected = surfaceState.selected === node.id ? null : node.id; drawSurface(); renderSurfaceDetail(); };
+    group.addEventListener('click', choose);
+    group.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } });
+    nodeLayer.append(group);
+  }
+  svg.append(edgeLayer, nodeLayer);
+  byId('surface-canvas').replaceChildren(svg);
+  if (selected) [...nodeLayer.children].find(child => child.classList.contains('selected'))?.focus({ preventScroll: true });
+}
+
+function renderSurfaceDetail() {
+  const surface = surfaceState.report?.surface;
+  const panel = byId('surface-detail');
+  const node = surface?.nodes.find(item => item.id === surfaceState.selected);
+  if (!node) { panel.replaceChildren(make('p', 'field-help', 'Select a node to see its evidence and connections.')); return; }
+  const labels = new Map(surface.nodes.map(item => [item.id, item]));
+  const entries = [['Type', surfaceTypeLabels[node.type] || node.type]];
+  if (node.category) entries.push(['Category', node.category]);
+  entries.push(['Scope', node.inScope ? 'Configured target' : 'Related asset (not scanned)']);
+  for (const [key, value] of Object.entries(node.attributes ?? {})) entries.push([key, value]);
+  const connections = surface.edges.filter(edge => edge.from === node.id || edge.to === node.id).map(edge => {
+    const other = labels.get(edge.from === node.id ? edge.to : edge.from);
+    const phrase = edgeLabels[edge.type] || edge.type;
+    return edge.from === node.id ? `${phrase} ${other?.label ?? '?'}` : `${other?.label ?? '?'} ${phrase} this`;
+  });
+  const heading = make('h4', '', node.label);
+  const list = make('ul', 'connection-list');
+  list.append(...connections.slice(0, 40).map(connection => make('li', '', connection)));
+  if (connections.length > 40) list.append(make('li', 'quiet', `${connections.length - 40} more connections`));
+  panel.replaceChildren(heading, detailList(entries), make('p', 'field-help', countLabel(connections.length, 'connection')), list);
+}
+
+const tabNames = ['findings', 'threat', 'surface', 'observations'];
+
 function setTab(tab, focus = false) {
   state.tab = tab;
-  for (const name of ['findings', 'observations']) {
+  for (const name of tabNames) {
     const selected = name === tab;
     const button = byId(`${name}-tab`);
     button.setAttribute('aria-selected', String(selected));
@@ -380,7 +654,12 @@ function renderJob(job) {
     byId('errors-list').replaceChildren(...errors.map(error => make('li', '', `${error.target || 'Target'} — ${error.message || error.code || 'Check failed'}`)));
     byId('findings-tab').textContent = `Findings (${findings.length})`;
     byId('observations-tab').textContent = `Observations (${observations.length})`;
+    const candidates = report.threatContext?.candidates?.length;
+    byId('threat-tab').textContent = report.threatContext ? `Threat context (${candidates ?? 0})` : 'Threat context';
+    byId('surface-tab').textContent = report.surface ? `Surface map (${report.surface.nodes?.length ?? 0})` : 'Surface map';
     renderFindings(report);
+    renderThreat(report);
+    renderSurface(report);
     renderObservations(report);
     setTab(state.tab);
   }
@@ -441,6 +720,7 @@ async function startSession() {
     byId('version').textContent = `v${text(session.version)}`;
     byId('target-limit').textContent = `Up to ${session.maxTargets ?? 20} targets`;
     byId('history-note').textContent = `The latest ${session.historyLimit ?? 10} runs stay in server memory. Download reports before stopping Inspectyn.`;
+    renderIntelOption(session.intel);
     updateTargetCount();
     await refreshJobs();
     setConnection(true);
@@ -470,7 +750,7 @@ form.addEventListener('submit', async event => {
   for (const id of ['timeout', 'concurrency']) {
     if (!byId(id).validity.valid) { byId('advanced').open = true; byId(id).reportValidity(); return; }
   }
-  const request = { kind: currentKind(), targets, dns: byId('dns').checked, dnsDetails: byId('dns-details').checked, securityTxt: currentKind() === 'scan' && byId('security-txt').checked, timeoutMs: Number(byId('timeout').value), concurrency: Number(byId('concurrency').value), failOn: byId('fail-on').value };
+  const request = { kind: currentKind(), targets, dns: byId('dns').checked, dnsDetails: byId('dns-details').checked, securityTxt: currentKind() === 'scan' && byId('security-txt').checked, noBody: currentKind() === 'scan' && !byId('page-analysis').checked, intel: Boolean(state.session?.intel?.available) && byId('intel').checked, timeoutMs: Number(byId('timeout').value), concurrency: Number(byId('concurrency').value), failOn: byId('fail-on').value };
   state.submitting = true;
   state.dataRevision++;
   updateFormState();
@@ -545,7 +825,7 @@ form.querySelectorAll('input[name="kind"]').forEach(input => input.addEventListe
 byId('view-active').addEventListener('click', () => { if (state.active) void selectJob(state.active); });
 byId('reconnect').addEventListener('click', () => void startSession());
 byId('show-more').addEventListener('click', () => { state.visibleFindings += 30; if (selectedJob()?.report) renderFindings(selectedJob().report); });
-for (const name of ['findings', 'observations']) {
+for (const name of tabNames) {
   byId(`${name}-tab`).addEventListener('click', () => setTab(name));
   byId(`${name}-tab`).addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;

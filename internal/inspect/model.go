@@ -40,9 +40,18 @@ type DNSObservation struct {
 }
 
 type HTTPObservation struct {
-	Status  int                 `json:"status"`
-	Headers map[string][]string `json:"headers"`
-	Cookies *CookieObservation  `json:"cookies,omitempty"`
+	Status   int                  `json:"status"`
+	Headers  map[string][]string  `json:"headers"`
+	Cookies  *CookieObservation   `json:"cookies,omitempty"`
+	Redirect *RedirectObservation `json:"redirect,omitempty"`
+}
+
+// RedirectObservation records where a redirect response points. Only the
+// destination origin is kept; the destination is never requested.
+type RedirectObservation struct {
+	Status   string `json:"status"`
+	Origin   string `json:"origin,omitempty"`
+	SameHost bool   `json:"sameHost"`
 }
 
 type CookieObservation struct {
@@ -95,15 +104,17 @@ type SecurityTXTObservation struct {
 }
 
 type Observation struct {
-	URL         string                  `json:"url"`
-	Hostname    string                  `json:"hostname"`
-	Address     string                  `json:"address,omitempty"`
-	Addresses   []string                `json:"addresses"`
-	ObservedAt  string                  `json:"observedAt"`
-	HTTP        *HTTPObservation        `json:"http,omitempty"`
-	TLS         *TLSObservation         `json:"tls,omitempty"`
-	DNS         *DNSObservation         `json:"dns,omitempty"`
-	SecurityTXT *SecurityTXTObservation `json:"securityTxt,omitempty"`
+	URL          string                  `json:"url"`
+	Hostname     string                  `json:"hostname"`
+	Address      string                  `json:"address,omitempty"`
+	Addresses    []string                `json:"addresses"`
+	ObservedAt   string                  `json:"observedAt"`
+	HTTP         *HTTPObservation        `json:"http,omitempty"`
+	TLS          *TLSObservation         `json:"tls,omitempty"`
+	DNS          *DNSObservation         `json:"dns,omitempty"`
+	SecurityTXT  *SecurityTXTObservation `json:"securityTxt,omitempty"`
+	Page         *PageObservation        `json:"page,omitempty"`
+	Technologies []Technology            `json:"technologies,omitempty"`
 }
 
 type Report struct {
@@ -116,5 +127,7 @@ type Report struct {
 	Findings      []Finding      `json:"findings"`
 	Errors        []CheckError   `json:"errors"`
 	Observations  []Observation  `json:"observations"`
+	ThreatContext *ThreatContext `json:"threatContext,omitempty"`
+	Surface       *Surface       `json:"surface,omitempty"`
 	Context       map[string]any `json:"context"`
 }

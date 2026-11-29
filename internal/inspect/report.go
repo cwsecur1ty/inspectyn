@@ -229,6 +229,7 @@ func renderNativeText(report Report, context string) []byte {
 			fmt.Fprintf(&output, "  %s [%s]: %s\n", reportLine(item.Target), reportLine(item.Code), reportLine(item.Message))
 		}
 	}
+	writeTextSections(&output, report, reportLine)
 	output.WriteString("\nSource and observation context\n" + context + "\n")
 	return []byte(output.String())
 }
@@ -252,6 +253,7 @@ func renderNativeMarkdown(report Report, context string) []byte {
 			fmt.Fprintf(&output, "- **%s** (%s): %s\n", reportMarkdown(item.Target), reportMarkdown(item.Code), reportMarkdown(item.Message))
 		}
 	}
+	writeMarkdownSections(&output, report)
 	// An input containing backticks cannot terminate its own evidence fence.
 	longest, run := 0, 0
 	for _, ch := range context {
@@ -270,8 +272,8 @@ func renderNativeMarkdown(report Report, context string) []byte {
 }
 
 const nativeHTMLReport = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Inspectyn security report</title><style>body{font:16px/1.6 system-ui,sans-serif;color:#172638;background:#f4f6f8;margin:0}main{max-width:960px;margin:40px auto;padding:32px;background:white;border:1px solid #d7dee7}h1,h2,h3{line-height:1.25}h2{margin-top:32px}.status{font-weight:700;padding:14px;background:#eef4f7;border-left:4px solid #376785}.coverage,pre{padding:16px;background:#f4f6f8}article{border-top:1px solid #d7dee7;padding:16px 0}dt{font-weight:600}dd{margin:0 0 14px}dd,pre,li{white-space:pre-wrap;overflow-wrap:anywhere}@media(max-width:640px){main{margin:0;padding:20px;border:0}}@media print{main{margin:0;border:0;padding:0}article{break-inside:avoid}}</style></head>
-<body><main><h1>Inspectyn security report</h1><p class="status">{{.Status}}</p><p>{{.Report.GeneratedAt}} | Inspectyn {{clean .Report.Tool.Version}} | {{.Report.Kind}}</p><p>Targets: {{len .Report.Targets}} | Findings: {{len .Report.Findings}} | Errors: {{len .Report.Errors}}</p><p class="coverage">{{.Coverage}}</p><h2>Targets</h2><ul>{{range .Report.Targets}}<li>{{clean .}}</li>{{end}}</ul><h2>Findings</h2>{{range .Report.Findings}}<article><h3>{{clean .Title}}</h3><p>{{.Severity}} | {{state .State}}</p><dl><dt>Target / rule</dt><dd>{{clean .Target}} / {{clean .RuleID}}</dd><dt>Evidence</dt><dd>{{clean .Evidence}}</dd><dt>Remediation</dt><dd>{{clean .Remediation}}</dd></dl></article>{{else}}<p>No findings were produced for this coverage.</p>{{end}}{{if .Report.Errors}}<h2>Errors</h2><ul>{{range .Report.Errors}}<li><strong>{{clean .Target}}</strong> ({{clean .Code}}): {{clean .Message}}</li>{{end}}</ul>{{end}}<h2>Source and observation context</h2><pre>{{.Context}}</pre></main></body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Inspectyn security report</title><style>body{font:16px/1.6 system-ui,sans-serif;color:#172638;background:#f4f6f8;margin:0}main{max-width:960px;margin:40px auto;padding:32px;background:white;border:1px solid #d7dee7}h1,h2,h3{line-height:1.25}h2{margin-top:32px}.status{font-weight:700;padding:14px;background:#eef4f7;border-left:4px solid #376785}.coverage,pre{padding:16px;background:#f4f6f8}article{border-top:1px solid #d7dee7;padding:16px 0}dt{font-weight:600}dd{margin:0 0 14px}dd,pre,li{white-space:pre-wrap;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:14px;margin:12px 0}th,td{border:1px solid #d7dee7;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eef4f7}tr.in-range td:first-child{color:#a61b1b;font-weight:700}.map{overflow-x:auto;border:1px solid #d7dee7;padding:8px;margin:12px 0}small{color:#5b6b7c}@media(max-width:640px){main{margin:0;padding:20px;border:0}}@media print{main{margin:0;border:0;padding:0}article{break-inside:avoid}}</style></head>
+<body><main><h1>Inspectyn security report</h1><p class="status">{{.Status}}</p><p>{{.Report.GeneratedAt}} | Inspectyn {{clean .Report.Tool.Version}} | {{.Report.Kind}}</p><p>Targets: {{len .Report.Targets}} | Findings: {{len .Report.Findings}} | Errors: {{len .Report.Errors}}</p><p class="coverage">{{.Coverage}}</p><h2>Targets</h2><ul>{{range .Report.Targets}}<li>{{clean .}}</li>{{end}}</ul><h2>Findings</h2>{{range .Report.Findings}}<article><h3>{{clean .Title}}</h3><p>{{.Severity}} | {{state .State}}</p><dl><dt>Target / rule</dt><dd>{{clean .Target}} / {{clean .RuleID}}</dd><dt>Evidence</dt><dd>{{clean .Evidence}}</dd><dt>Remediation</dt><dd>{{clean .Remediation}}</dd></dl></article>{{else}}<p>No findings were produced for this coverage.</p>{{end}}{{if .Report.Errors}}<h2>Errors</h2><ul>{{range .Report.Errors}}<li><strong>{{clean .Target}}</strong> ({{clean .Code}}): {{clean .Message}}</li>{{end}}</ul>{{end}}{{template "sections" .}}<h2>Source and observation context</h2><pre>{{.Context}}</pre></main></body></html>
 `
 
 // RenderReport returns a self-contained report. JSON retains original evidence;
@@ -322,7 +324,8 @@ func RenderReport(report Report, format string) ([]byte, error) {
 	case "markdown":
 		return renderNativeMarkdown(report, context), nil
 	case "html":
-		tmpl, err := template.New("report").Funcs(template.FuncMap{"clean": cleanReportText, "state": displayFindingState}).Parse(nativeHTMLReport)
+		tmpl, err := template.New("report").Funcs(template.FuncMap{"clean": cleanReportText, "state": displayFindingState,
+			"sourceLine": sourceLine, "tags": candidateTags, "summary": surfaceSummaryLine}).Parse(nativeHTMLReport + htmlSectionsTemplate)
 		if err != nil {
 			return nil, err
 		}
@@ -330,7 +333,8 @@ func RenderReport(report Report, format string) ([]byte, error) {
 		err = tmpl.Execute(&output, struct {
 			Report                    Report
 			Status, Coverage, Context string
-		}{report, reportStatus(report), reportCoverage, context})
+			Sections                  htmlSections
+		}{report, reportStatus(report), reportCoverage, context, buildHTMLSections(report)})
 		if err != nil {
 			return nil, err
 		}

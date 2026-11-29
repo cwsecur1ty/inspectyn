@@ -16,6 +16,8 @@ type Request struct {
 	DNS         bool     `json:"dns"`
 	DNSDetails  bool     `json:"dnsDetails"`
 	SecurityTXT bool     `json:"securityTxt"`
+	NoBody      bool     `json:"noBody"`
+	Intel       bool     `json:"intel"`
 	TimeoutMS   int      `json:"timeoutMs"`
 	Concurrency int      `json:"concurrency"`
 	FailOn      string   `json:"failOn"`
@@ -32,7 +34,7 @@ type Runner interface {
 
 func (request Request) config() inspect.Config {
 	return inspect.Config{SchemaVersion: 1, Targets: request.Targets, DNS: request.DNS,
-		DNSDetails: request.DNSDetails, SecurityTXT: request.SecurityTXT,
+		DNSDetails: request.DNSDetails, SecurityTXT: request.SecurityTXT, NoBody: request.NoBody,
 		TimeoutMS: request.TimeoutMS, Concurrency: request.Concurrency}
 }
 
@@ -42,6 +44,10 @@ func ValidateRequest(request Request) (Request, error) {
 	}
 	if request.Kind == "recon" && request.SecurityTXT {
 		return Request{}, fmt.Errorf("security.txt is available for HTTPS scans only")
+	}
+	if request.Kind == "recon" {
+		// Recon makes no HTTPS request, so there is no response body to skip.
+		request.NoBody = false
 	}
 	switch request.FailOn {
 	case "info", "low", "medium", "high", "critical", "none":

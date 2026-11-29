@@ -16,7 +16,7 @@ export async function scan(input, collect = collectTarget) {
     } catch (error) {
       errors.push(networkError(target,error));
       if (CERTIFICATE_ERROR_CODES.has(error.code)) {
-        findings.push({ target,ruleId:'SPECTYN_TLS_INVALID',severity:'high',title:'TLS certificate verification failed',
+        findings.push({ target,ruleId:'INSPECTYN_TLS_INVALID',severity:'high',title:'TLS certificate verification failed',
           evidence:networkError(target,error).message,remediation:'Review the certificate hostname, validity and complete chain. Other checks remain incomplete.' });
       }
     }

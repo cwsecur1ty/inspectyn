@@ -9,7 +9,7 @@ import (
 
 func sampleReport() Report {
 	return Report{SchemaVersion: 1, Tool: Tool{Name: "inspectyn", Version: Version}, Kind: "scan", GeneratedAt: "2026-10-03T00:00:00Z", Complete: true,
-		Targets: []string{"https://example.com/"}, Findings: []Finding{{RuleID: "SPECTYN_TEST", Severity: "high", Title: "Review candidate", Target: "https://example.com/", Evidence: "Observed evidence", Remediation: "Review configuration"}},
+		Targets: []string{"https://example.com/"}, Findings: []Finding{{RuleID: "INSPECTYN_TEST", Severity: "high", Title: "Review candidate", Target: "https://example.com/", Evidence: "Observed evidence", Remediation: "Review configuration"}},
 		Errors: []CheckError{}, Observations: []Observation{checkFixtureObservation()}, Context: map[string]any{"scope": "Explicit targets only"},
 	}
 }

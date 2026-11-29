@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
+	"github.com/cwsecur1ty/inspectyn/internal/intel"
 )
 
 //go:embed assets/*
@@ -153,8 +154,13 @@ func (server *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, "GET")
 			return
 		}
+		intelSources := []intel.Source{}
+		if describer, ok := server.runner.(interface{ IntelSources() []intel.Source }); ok {
+			intelSources = describer.IntelSources()
+		}
 		reply(w, http.StatusOK, map[string]any{"token": server.token, "version": server.version,
-			"maxTargets": inspect.MaxTargets, "historyLimit": HistoryLimit})
+			"maxTargets": inspect.MaxTargets, "historyLimit": HistoryLimit,
+			"intel": map[string]any{"available": len(intelSources) > 0, "sources": intelSources}})
 	case path == "/api/jobs":
 		switch r.Method {
 		case http.MethodGet:

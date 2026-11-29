@@ -136,9 +136,17 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 	header := func(name string) string { return strings.Join(headers[name], ", ") }
 	status := ob.HTTP.Status
 	if status >= 300 && status < 400 {
-		add("SPECTYN_HTTP_REDIRECT", "info", "Redirect response observed", fmt.Sprintf("HTTP %d was returned. The redirect destination was not followed or assessed.", status), "Assess each intended destination explicitly; these findings describe only the original response.", "")
+		evidence := fmt.Sprintf("HTTP %d was returned. The redirect destination was not followed or assessed.", status)
+		if redirect := ob.HTTP.Redirect; redirect != nil && redirect.Origin != "" {
+			scope := "a different host"
+			if redirect.SameHost {
+				scope = "the same host"
+			}
+			evidence = fmt.Sprintf("HTTP %d was returned, pointing to %s (%s). The destination was recorded but not followed or assessed.", status, redirect.Origin, scope)
+		}
+		add("INSPECTYN_HTTP_REDIRECT", "info", "Redirect response observed", evidence, "Assess each intended destination explicitly; these findings describe only the original response.", "")
 	} else if status >= 400 && status < 600 {
-		add("SPECTYN_HTTP_ERROR_RESPONSE", "info", "HTTP error response observed", fmt.Sprintf("HTTP %d was returned. Response-header findings may describe an error or access-control page.", status), "Confirm the expected public response and review the relevant application route separately.", "")
+		add("INSPECTYN_HTTP_ERROR_RESPONSE", "info", "HTTP error response observed", fmt.Sprintf("HTTP %d was returned. Response-header findings may describe an error or access-control page.", status), "Confirm the expected public response and review the relevant application route separately.", "")
 	}
 	if strings.HasPrefix(strings.ToLower(ob.URL), "https://") {
 		value, state := header("strict-transport-security"), "missing"
@@ -155,7 +163,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 			if state == "disabled" {
 				title, evidence = "HSTS disabled by max-age=0", "The response includes an HSTS max-age of zero."
 			}
-			add("SPECTYN_HSTS_"+strings.ToUpper(state), "low", title, evidence, "Review the host's HTTPS policy and configure one valid HSTS policy with a positive max-age. Confirm subdomain readiness before expanding its scope.", "")
+			add("INSPECTYN_HSTS_"+strings.ToUpper(state), "low", title, evidence, "Review the host's HTTPS policy and configure one valid HSTS policy with a positive max-age. Confirm subdomain readiness before expanding its scope.", "")
 		}
 	}
 	if status < 200 || status >= 300 || status == 204 || status == 205 {
@@ -168,7 +176,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 		if contentType == "" {
 			evidence = "The successful response has no Content-Type header. HTML-specific CSP and framing checks were not assessed."
 		}
-		add("SPECTYN_CONTENT_TYPE_UNASSESSED", "info", "Document response policy could not be assessed", evidence, "Serve one valid Content-Type for this endpoint, then reassess its document response policies.", "Not assessable")
+		add("INSPECTYN_CONTENT_TYPE_UNASSESSED", "info", "Document response policy could not be assessed", evidence, "Serve one valid Content-Type for this endpoint, then reassess its document response policies.", "Not assessable")
 	}
 	nosniff := header("x-content-type-options")
 	if len(headers["x-content-type-options"]) != 1 || !strings.EqualFold(nosniff, "nosniff") {
@@ -176,7 +184,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 		if nosniff != "" {
 			evidence = "X-Content-Type-Options is not a single recognized nosniff value."
 		}
-		add("SPECTYN_NOSNIFF_MISSING_OR_INVALID", "low", "Content-type protection needs review", evidence, "Set X-Content-Type-Options: nosniff and serve the intended Content-Type on relevant responses.", "")
+		add("INSPECTYN_NOSNIFF_MISSING_OR_INVALID", "low", "Content-type protection needs review", evidence, "Set X-Content-Type-Options: nosniff and serve the intended Content-Type on relevant responses.", "")
 	}
 	if unknown || !checkHTML.MatchString(contentType) {
 		return
@@ -187,7 +195,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 		if header("content-security-policy-report-only") != "" {
 			evidence = "Only a report-only CSP header was observed on this HTML response. Meta-element policies were not inspected."
 		}
-		add("SPECTYN_CSP_MISSING", "low", "Enforced CSP response header missing", evidence, "Develop and test an application-specific CSP, then enforce it after reviewing legitimate resource requirements.", "")
+		add("INSPECTYN_CSP_MISSING", "low", "Enforced CSP response header missing", evidence, "Develop and test an application-specific CSP, then enforce it after reviewing legitimate resource requirements.", "")
 	}
 	var ancestors []string
 	for _, policy := range strings.Split(csp, ",") {
@@ -202,7 +210,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 	xfo := header("x-frame-options")
 	validXFO := len(headers["x-frame-options"]) == 1 && (strings.EqualFold(xfo, "DENY") || strings.EqualFold(xfo, "SAMEORIGIN"))
 	if len(ancestors) == 0 && !validXFO {
-		add("SPECTYN_FRAMING_POLICY_MISSING", "low", "Framing response policy needs review", "This HTML response has neither an enforced CSP frame-ancestors directive nor a single recognized DENY or SAMEORIGIN X-Frame-Options value.", "Review legitimate embedding requirements and set CSP frame-ancestors for the approved parent origins.", "")
+		add("INSPECTYN_FRAMING_POLICY_MISSING", "low", "Framing response policy needs review", "This HTML response has neither an enforced CSP frame-ancestors directive nor a single recognized DENY or SAMEORIGIN X-Frame-Options value.", "Review legitimate embedding requirements and set CSP frame-ancestors for the approved parent origins.", "")
 	} else if len(ancestors) > 0 {
 		allBroad := true
 		for _, policy := range ancestors {
@@ -211,7 +219,7 @@ func evaluateHTTP(ob Observation, add findingAdder) {
 			}
 		}
 		if allBroad {
-			add("SPECTYN_FRAMING_POLICY_BROAD", "low", "Framing directive needs review", "The observed frame-ancestors directives allow all origins. An enforced CSP directive can take precedence over X-Frame-Options.", "Review the intended framing behavior and explicitly restrict ancestors where appropriate.", "")
+			add("INSPECTYN_FRAMING_POLICY_BROAD", "low", "Framing directive needs review", "The observed frame-ancestors directives allow all origins. An enforced CSP directive can take precedence over X-Frame-Options.", "Review the intended framing behavior and explicitly restrict ancestors where appropriate.", "")
 		}
 	}
 }
@@ -227,11 +235,11 @@ func evaluateSPF(result DNSResult, add findingAdder) {
 		}
 	}
 	if len(records) == 0 {
-		add("SPECTYN_SPF_NOT_OBSERVED", "low", "SPF record not observed", "No SPF version 1 record was returned for the queried hostname. This does not determine its mail-sending role.", "Confirm which domains send mail and publish an appropriate SPF policy after inventorying legitimate senders.", "")
+		add("INSPECTYN_SPF_NOT_OBSERVED", "low", "SPF record not observed", "No SPF version 1 record was returned for the queried hostname. This does not determine its mail-sending role.", "Confirm which domains send mail and publish an appropriate SPF policy after inventorying legitimate senders.", "")
 		return
 	}
 	if len(records) > 1 {
-		add("SPECTYN_SPF_MULTIPLE", "medium", "Multiple SPF records observed", fmt.Sprintf("%d SPF version 1 records were returned at the same hostname. SPF requires a single policy record.", len(records)), "Consolidate the intended authorization policy into one SPF record and validate it with the mail operator.", "")
+		add("INSPECTYN_SPF_MULTIPLE", "medium", "Multiple SPF records observed", fmt.Sprintf("%d SPF version 1 records were returned at the same hostname. SPF requires a single policy record.", len(records)), "Consolidate the intended authorization policy into one SPF record and validate it with the mail operator.", "")
 		return
 	}
 	terms := strings.Fields(records[0])
@@ -253,20 +261,20 @@ func evaluateSPF(result DNSResult, add findingAdder) {
 		}
 	}
 	if invalid || redirects > 1 {
-		add("SPECTYN_SPF_INVALID", "medium", "SPF policy syntax needs review", "The observed SPF record has a control character, repeated redirect modifier or malformed all mechanism. Other SPF syntax and DNS dependencies were not evaluated.", "Validate the full SPF record, including included policies, using an SPF validator and the authoritative mail configuration.", "")
+		add("INSPECTYN_SPF_INVALID", "medium", "SPF policy syntax needs review", "The observed SPF record has a control character, repeated redirect modifier or malformed all mechanism. Other SPF syntax and DNS dependencies were not evaluated.", "Validate the full SPF record, including included policies, using an SPF validator and the authoritative mail configuration.", "")
 		return
 	}
 	switch {
 	case all == "all" || all == "+all":
-		add("SPECTYN_SPF_ALLOW_ALL", "high", "SPF has a permissive all mechanism", "The first all mechanism has a pass qualifier. Any sender reaching that mechanism receives an SPF pass; preceding mechanisms were not evaluated.", "Review legitimate senders and replace the permissive fallback with the mail owner's intended policy.", "")
+		add("INSPECTYN_SPF_ALLOW_ALL", "high", "SPF has a permissive all mechanism", "The first all mechanism has a pass qualifier. Any sender reaching that mechanism receives an SPF pass; preceding mechanisms were not evaluated.", "Review legitimate senders and replace the permissive fallback with the mail owner's intended policy.", "")
 	case all == "~all" || all == "?all":
 		evidence := "The first all mechanism returns neutral. This does not establish how receivers handle mail or whether DMARC passes."
 		if all == "~all" {
 			evidence = "The first all mechanism requests softfail. This can be an intentional rollout policy and does not establish a DMARC failure."
 		}
-		add("SPECTYN_SPF_SOFT_POLICY", "low", "SPF fallback requests review", evidence, "Review the fallback against the authorized sender inventory before deciding whether a fail policy is appropriate.", "")
+		add("INSPECTYN_SPF_SOFT_POLICY", "low", "SPF fallback requests review", evidence, "Review the fallback against the authorized sender inventory before deciding whether a fail policy is appropriate.", "")
 	case all == "" && redirects == 0:
-		add("SPECTYN_SPF_IMPLICIT_NEUTRAL", "low", "SPF has an implicit neutral fallback", "No all mechanism or redirect modifier was observed. SPF falls back to neutral when no preceding mechanism matches.", "Confirm the intended fallback with the mail operator. The tool does not evaluate mechanisms or DNS lookup limits.", "")
+		add("INSPECTYN_SPF_IMPLICIT_NEUTRAL", "low", "SPF has an implicit neutral fallback", "No all mechanism or redirect modifier was observed. SPF falls back to neutral when no preceding mechanism matches.", "Confirm the intended fallback with the mail operator. The tool does not evaluate mechanisms or DNS lookup limits.", "")
 	}
 }
 
@@ -281,11 +289,11 @@ func evaluateDMARC(result DNSResult, add findingAdder) {
 		}
 	}
 	if len(records) == 0 {
-		add("SPECTYN_DMARC_NOT_OBSERVED", "info", "Direct DMARC record not observed", "No DMARC record was observed at the queried _dmarc hostname. A parent-domain policy may apply; policy inheritance was not assessed.", "Determine the effective DMARC policy for the mail Author Domain, including inherited policy, before changing DNS.", "")
+		add("INSPECTYN_DMARC_NOT_OBSERVED", "info", "Direct DMARC record not observed", "No DMARC record was observed at the queried _dmarc hostname. A parent-domain policy may apply; policy inheritance was not assessed.", "Determine the effective DMARC policy for the mail Author Domain, including inherited policy, before changing DNS.", "")
 		return
 	}
 	if len(records) > 1 {
-		add("SPECTYN_DMARC_MULTIPLE", "medium", "Multiple DMARC records observed", fmt.Sprintf("%d DMARC policy records were returned at the same hostname. Policy discovery cannot select a single local policy.", len(records)), "Consolidate the intended policy into one DMARC record and verify effective policy discovery.", "")
+		add("INSPECTYN_DMARC_MULTIPLE", "medium", "Multiple DMARC records observed", fmt.Sprintf("%d DMARC policy records were returned at the same hostname. Policy discovery cannot select a single local policy.", len(records)), "Consolidate the intended policy into one DMARC record and verify effective policy discovery.", "")
 		return
 	}
 	tags, invalid := map[string]string{}, checkControls.MatchString(records[0])
@@ -317,7 +325,7 @@ func evaluateDMARC(result DNSResult, add findingAdder) {
 		invalid = true
 	}
 	if invalid {
-		add("SPECTYN_DMARC_INVALID", "medium", "DMARC policy syntax needs review", "The local record has a malformed or repeated tag, invalid version, or unrecognized policy value. Receiver fallback behavior and the full record were not evaluated.", "Validate the DMARC record against RFC 9989 and verify effective policy with the mail operator.", "")
+		add("INSPECTYN_DMARC_INVALID", "medium", "DMARC policy syntax needs review", "The local record has a malformed or repeated tag, invalid version, or unrecognized policy value. Receiver fallback behavior and the full record were not evaluated.", "Validate the DMARC record against RFC 9989 and verify effective policy with the mail operator.", "")
 		return
 	}
 	if policy, exists := tags["p"]; !exists || strings.EqualFold(policy, "none") {
@@ -325,9 +333,9 @@ func evaluateDMARC(result DNSResult, add findingAdder) {
 		if !exists {
 			evidence = "The local DMARC record omits p; RFC 9989 describes a default monitoring policy. Effective receiver behavior was not tested."
 		}
-		add("SPECTYN_DMARC_MONITORING", "low", "DMARC monitoring policy observed", evidence, "Review authentication reports and legitimate mail flows before deciding whether an enforcement policy is appropriate.", "")
+		add("INSPECTYN_DMARC_MONITORING", "low", "DMARC monitoring policy observed", evidence, "Review authentication reports and legitimate mail flows before deciding whether an enforcement policy is appropriate.", "")
 	} else if strings.EqualFold(tags["t"], "y") {
-		add("SPECTYN_DMARC_TEST_MODE", "low", "DMARC test mode observed", "The local DMARC record enables t=y. Under RFC 9989, receivers apply a policy one level below the declared enforcement policy.", "Confirm whether test mode is intentional and complete mail-flow review before moving to full enforcement.", "")
+		add("INSPECTYN_DMARC_TEST_MODE", "low", "DMARC test mode observed", "The local DMARC record enables t=y. Under RFC 9989, receivers apply a policy one level below the declared enforcement policy.", "Confirm whether test mode is intentional and complete mail-flow review before moving to full enforcement.", "")
 	}
 }
 
@@ -343,20 +351,20 @@ func EvaluateObservation(ob Observation, now time.Time) []Finding {
 	evaluateWebMetadata(ob, now, add)
 	if ob.TLS != nil {
 		if !ob.TLS.Authorized {
-			add("SPECTYN_TLS_INVALID", "high", "TLS certificate verification failed", "The TLS observation does not confirm successful certificate and hostname verification.", "Verify the certificate hostname, validity and chain before relying on the other TLS observations.", "Not assessable")
+			add("INSPECTYN_TLS_INVALID", "high", "TLS certificate verification failed", "The TLS observation does not confirm successful certificate and hostname verification.", "Verify the certificate hostname, validity and chain before relying on the other TLS observations.", "Not assessable")
 		}
 		expiry, err := time.Parse(time.RFC3339Nano, ob.TLS.ValidTo)
 		if err != nil {
-			add("SPECTYN_TLS_EXPIRY_UNKNOWN", "info", "Certificate expiry could not be assessed", "The TLS observation did not include a valid certificate expiry timestamp.", "Inspect the served certificate and its renewal configuration.", "Not assessable")
+			add("INSPECTYN_TLS_EXPIRY_UNKNOWN", "info", "Certificate expiry could not be assessed", "The TLS observation did not include a valid certificate expiry timestamp.", "Inspect the served certificate and its renewal configuration.", "Not assessable")
 		} else {
 			remaining := expiry.Sub(now)
 			if remaining <= 30*24*time.Hour {
-				ruleID, severity, title := "SPECTYN_TLS_EXPIRING", "medium", "Certificate renewal window is approaching"
+				ruleID, severity, title := "INSPECTYN_TLS_EXPIRING", "medium", "Certificate renewal window is approaching"
 				if remaining <= 7*24*time.Hour {
 					severity = "high"
 				}
 				if remaining <= 0 {
-					ruleID, title = "SPECTYN_TLS_EXPIRED", "Certificate expiry has passed"
+					ruleID, title = "INSPECTYN_TLS_EXPIRED", "Certificate expiry has passed"
 				}
 				evidence := "The observed certificate expires at " + expiry.UTC().Format(time.RFC3339Nano)
 				if remaining > 0 {
@@ -385,7 +393,7 @@ func EvaluateObservation(ob Observation, now time.Time) []Finding {
 			}
 		}
 		if len(incomplete) > 0 {
-			add("SPECTYN_DNS_CHECK_INCOMPLETE", "info", "DNS checks incomplete", "The following lookups failed: "+strings.Join(incomplete, ", ")+". Missing-record conclusions were not made for those lookups.", "Retry the failed lookups and check resolver availability before drawing conclusions about DNS policy.", "Not assessable")
+			add("INSPECTYN_DNS_CHECK_INCOMPLETE", "info", "DNS checks incomplete", "The following lookups failed: "+strings.Join(incomplete, ", ")+". Missing-record conclusions were not made for those lookups.", "Retry the failed lookups and check resolver availability before drawing conclusions about DNS policy.", "Not assessable")
 		}
 		evaluateSPF(ob.DNS.SPF, add)
 		evaluateDMARC(ob.DNS.DMARC, add)

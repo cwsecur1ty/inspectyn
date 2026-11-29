@@ -13,13 +13,24 @@ const MaxTargets = 20
 const MaxConcurrency = 16
 
 type Config struct {
-	SchemaVersion int      `json:"schemaVersion"`
-	Targets       []string `json:"targets"`
-	DNS           bool     `json:"dns"`
-	DNSDetails    bool     `json:"dnsDetails,omitempty"`
-	SecurityTXT   bool     `json:"securityTxt,omitempty"`
-	TimeoutMS     int      `json:"timeoutMs"`
-	Concurrency   int      `json:"-"`
+	SchemaVersion int          `json:"schemaVersion"`
+	Targets       []string     `json:"targets"`
+	DNS           bool         `json:"dns"`
+	DNSDetails    bool         `json:"dnsDetails,omitempty"`
+	SecurityTXT   bool         `json:"securityTxt,omitempty"`
+	NoBody        bool         `json:"noBody,omitempty"`
+	Intel         *IntelConfig `json:"intel,omitempty"`
+	TimeoutMS     int          `json:"timeoutMs"`
+	Concurrency   int          `json:"-"`
+}
+
+// IntelConfig names local threat intelligence files. Inspectyn never
+// downloads intelligence; users supply snapshots they have obtained.
+type IntelConfig struct {
+	KEV        string `json:"kev,omitempty"`
+	EPSS       string `json:"epss,omitempty"`
+	Feed       string `json:"feed,omitempty"`
+	MaxAgeDays int    `json:"maxAgeDays,omitempty"`
 }
 
 func DefaultConfig() Config {
@@ -109,5 +120,15 @@ func ValidateConfig(input Config) (Config, error) {
 		seen[target], targets[i] = true, target
 	}
 	input.Targets = targets
+	if input.Intel != nil {
+		for _, path := range []string{input.Intel.KEV, input.Intel.EPSS, input.Intel.Feed} {
+			if len(path) > 4096 || strings.ContainsRune(path, 0) {
+				return Config{}, fmt.Errorf("intel file paths must be at most 4096 bytes without NUL characters")
+			}
+		}
+		if input.Intel.MaxAgeDays < 0 || input.Intel.MaxAgeDays > 3650 {
+			return Config{}, fmt.Errorf("intel maxAgeDays must be between 1 and 3650")
+		}
+	}
 	return input, nil
 }
