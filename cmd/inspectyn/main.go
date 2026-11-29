@@ -17,12 +17,13 @@ import (
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
 )
 
-const help = `Inspectyn - TLS, HTTP and DNS checks
+const help = `Inspectyn - external exposure checks with threat context
 
 Usage:
   inspectyn scan --target https://example.com
   inspectyn recon --target example.com
   inspectyn scan --target https://example.com --dns-details --security-txt
+  inspectyn scan --target https://example.com --kev kev.json --epss epss.csv
   inspectyn scan --list targets.txt --concurrency 4 --format json
   inspectyn scan --config inspectyn.json --out report.json --format json
   inspectyn init [--target https://example.com] [--out inspectyn.json]
@@ -36,6 +37,11 @@ Options:
   --no-dns        Skip SPF, DMARC and MX queries; address lookups still run
   --dns-details   Also query NS and the resolver's canonical name
   --security-txt  Check /.well-known/security.txt (scan only; one extra GET)
+  --no-body       Do not read the endpoint response body for passive analysis
+  --kev           Local CISA KEV catalogue JSON for threat context
+  --epss          Local FIRST EPSS CSV for threat context
+  --intel         Local exploited-tech.v1 feed JSON for threat context
+  --intel-max-age Days before a supplied intel snapshot is flagged stale (default 14)
   --format        text, json, markdown or html (default text)
   --out           Write a new file instead of stdout
   --fail-on       info, low, medium, high, critical or none (default high)
@@ -43,7 +49,9 @@ Options:
   --version, -v   Show version
 
 scan: one HTTPS request per public endpoint, plus optional security.txt.
-TLS and cookie attributes come from the endpoint response; no redirects.
+TLS, cookies, technologies and page references come from that response;
+the body is read up to 512 KiB and never retained. Redirects are recorded,
+not followed. Intel files are read locally; nothing is downloaded.
 recon: DNS records for exact names; no endpoint requests or enumeration.
 Exit codes: 0 below threshold, 1 threshold reached, 2 error or incomplete.
 Offline evidence review and saved reports: inspectyn-js review / report.
@@ -126,9 +134,9 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	options := flag.NewFlagSet(command, flag.ContinueOnError)
 	options.SetOutput(io.Discard)
-	var target, listPath, configPath, format, outPath, failOn string
-	var concurrency, timeoutMS int
-	var noDNS, dnsDetails, securityTXT, showHelp bool
+	var target, listPath, configPath, format, outPath, failOn, kevPath, epssPath, feedPath string
+	var concurrency, timeoutMS, intelMaxAge int
+	var noDNS, dnsDetails, securityTXT, noBody, showHelp bool
 	options.StringVar(&target, "target", "", "target")
 	options.StringVar(&target, "u", "", "target")
 	options.StringVar(&outPath, "out", "", "output file")
@@ -145,6 +153,11 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 		options.BoolVar(&noDNS, "no-dns", false, "skip mail records")
 		options.BoolVar(&dnsDetails, "dns-details", false, "query NS and canonical name")
 		options.BoolVar(&securityTXT, "security-txt", false, "check security.txt")
+		options.BoolVar(&noBody, "no-body", false, "skip page analysis")
+		options.StringVar(&kevPath, "kev", "", "KEV catalogue")
+		options.StringVar(&epssPath, "epss", "", "EPSS scores")
+		options.StringVar(&feedPath, "intel", "", "exploited-tech.v1 feed")
+		options.IntVar(&intelMaxAge, "intel-max-age", 0, "stale intel threshold in days")
 	}
 	// Duplicate aliases can silently replace the intended target with flag.Parse.
 	seen := map[string]bool{}
@@ -263,6 +276,29 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	if seen["security-txt"] {
 		config.SecurityTXT = securityTXT
+	}
+	if seen["no-body"] {
+		config.NoBody = noBody
+	}
+	if kevPath != "" || epssPath != "" || feedPath != "" || seen["intel-max-age"] {
+		if config.Intel == nil {
+			config.Intel = &inspect.IntelConfig{}
+		}
+		if kevPath != "" {
+			config.Intel.KEV = kevPath
+		}
+		if epssPath != "" {
+			config.Intel.EPSS = epssPath
+		}
+		if feedPath != "" {
+			config.Intel.Feed = feedPath
+		}
+		if seen["intel-max-age"] {
+			config.Intel.MaxAgeDays = intelMaxAge
+			if intelMaxAge == 0 {
+				return errOut(errors.New("--intel-max-age must be between 1 and 3650"))
+			}
+		}
 	}
 	if outPath != "" {
 		if _, err := os.Lstat(outPath); err == nil {

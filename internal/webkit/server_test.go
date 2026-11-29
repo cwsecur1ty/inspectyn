@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
+	"github.com/cwsecur1ty/inspectyn/internal/intel"
 )
 
 type runnerFunc func(context.Context, Request) (Result, error)
@@ -311,5 +312,46 @@ func TestAssetsAndShutdown(t *testing.T) {
 		if _, err := NewServer(context.Background(), server.runner, "0.2.0", address); err == nil {
 			t.Fatalf("accepted non-bound loopback address %s", address)
 		}
+	}
+}
+
+type intelRunner struct{ runnerFunc }
+
+func (intelRunner) IntelSources() []intel.Source {
+	return []intel.Source{{Kind: "kev", File: "kev.json", SHA256: strings.Repeat("b", 64), Entries: 3, Stale: true}}
+}
+
+func TestSessionDescribesLoadedIntel(t *testing.T) {
+	plain := testServer(t, runnerFunc(func(context.Context, Request) (Result, error) { return Result{}, nil }))
+	var session struct {
+		Intel struct {
+			Available bool           `json:"available"`
+			Sources   []intel.Source `json:"sources"`
+		} `json:"intel"`
+	}
+	if err := json.Unmarshal(perform(plain, "GET", "/api/session", "").Body.Bytes(), &session); err != nil || session.Intel.Available || session.Intel.Sources == nil {
+		t.Fatalf("plain session: %+v %v", session, err)
+	}
+	loaded := testServer(t, intelRunner{})
+	if err := json.Unmarshal(perform(loaded, "GET", "/api/session", "").Body.Bytes(), &session); err != nil || !session.Intel.Available || len(session.Intel.Sources) != 1 || !session.Intel.Sources[0].Stale {
+		t.Fatalf("intel session: %+v %v", session, err)
+	}
+}
+
+func TestStartAcceptsPageAndIntelOptions(t *testing.T) {
+	seen := make(chan Request, 1)
+	server := testServer(t, runnerFunc(func(_ context.Context, request Request) (Result, error) {
+		seen <- request
+		return fixtureResult(request), nil
+	}))
+	response := perform(server, "POST", "/api/jobs", `{"kind":"scan","targets":["https://example.com"],"dns":true,"noBody":true,"intel":true,"timeoutMs":1000,"concurrency":1,"failOn":"high"}`)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", response.Code, response.Body)
+	}
+	if request := <-seen; !request.NoBody || !request.Intel {
+		t.Fatalf("options lost: %+v", request)
+	}
+	if request, err := ValidateRequest(Request{Kind: "recon", Targets: []string{"example.com"}, NoBody: true, TimeoutMS: 1000, Concurrency: 1, FailOn: "high"}); err != nil || request.NoBody {
+		t.Fatalf("recon noBody should be cleared: %+v %v", request, err)
 	}
 }

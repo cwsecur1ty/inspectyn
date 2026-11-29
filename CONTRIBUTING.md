@@ -24,6 +24,8 @@ go run ./scripts/build-release.go -out release
 
 The output directory must not already exist. Each archive contains the native executable, README, and license.
 
+Technology fingerprints live in `internal/inspect/fingerprints.json`. Patterns are case-insensitive RE2 expressions with at most one capture group, used as the version. Add `intel` vendor, product and CPE keys only for products that appear in KEV or CVE data, mark `takeover` only for providers with public reports of unclaimed-resource takeovers, and add a test in `fingerprint_test.go` with synthetic headers or markup. Threat intel tests use fictional CVE numbers (`CVE-0000-*`); keep real catalogue snapshots out of fixtures.
+
 Keep pull requests focused. Describe the behavior change, include a small example where useful, and add tests for affected checks. Tests should use synthetic evidence, controlled test servers, and injected network responses rather than third-party targets.
 
 Network changes should cover destination validation, TLS verification, concurrency, timeouts, response limits, and redirects. Preserve unknown and incomplete states when evidence is missing or a check fails. Document changes to flags, configuration, report schemas, and exit codes, including compatibility between native reports and the JavaScript renderer.

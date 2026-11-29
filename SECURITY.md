@@ -6,13 +6,15 @@ Security fixes target the latest version on `main`.
 
 ## Scope
 
-`inspectyn scan` sends one HTTPS request per configured public endpoint and queries DNS. The opt-in `--security-txt` check adds one same-origin request to `/.well-known/security.txt`, capped at 64 KiB, using the validated address. Connections verify the TLS certificate and hostname. Redirects, private endpoint connections, and arbitrary ports are not supported; listed security.txt links are not followed.
+`inspectyn scan` sends one HTTPS request per configured public endpoint and queries DNS. It reads up to 512 KiB of that response's body for passive analysis unless `--no-body` is set; the body is parsed without executing scripts, references in it are never requested, and it is not retained. The opt-in `--security-txt` check adds one same-origin request to `/.well-known/security.txt`, capped at 64 KiB, using the validated address. Connections verify the TLS certificate and hostname. Redirects, private endpoint connections, and arbitrary ports are not supported; a redirect's destination origin is recorded but not requested, and listed security.txt links are not followed.
+
+Threat context reads only local KEV, EPSS and exploited-tech files named by the user, with size limits, and fails closed on malformed input. Inspectyn never downloads intelligence. Reports record each file's base name and SHA-256, not its directory. Names found in certificates, DNS answers, redirects and page references appear in the surface map as related assets and are never scanned.
 
 `inspectyn recon` queries DNS for exact names without connecting to their returned addresses. It does not enumerate hosts. DNS records reflect the configured resolver's responses, not independent authoritative-zone verification.
 
 `inspectyn-js review` and `inspectyn-js report` run offline. Imported templates, commands, and payloads are treated as data and never executed. The retained JavaScript `scan` command uses the same explicit public-endpoint boundary.
 
-Reports include target names, selected response headers, DNS policies, certificate details, cookie names and attribute flags, and accepted source labels. Cookie values, raw Set-Cookie headers, security.txt bodies, and contact URIs are not retained. Reports can contain sensitive information; review them before sharing. Neither executable sends telemetry.
+Reports include target names, selected response headers, DNS policies, certificate details, cookie names and attribute flags, technology evidence (including identifying header values), third-party and redirect origins, intel file names and hashes, and accepted source labels. Cookie values, raw Set-Cookie headers, response bodies, security.txt bodies, contact URIs, and the paths and queries of referenced URLs are not retained. Reports can contain sensitive information; review them before sharing. Neither executable sends telemetry.
 
 ## Optional local web interface
 

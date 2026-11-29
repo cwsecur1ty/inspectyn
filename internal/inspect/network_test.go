@@ -465,6 +465,10 @@ func TestSecurityTXTDeadlineAndBaseFailureAreIndependent(t *testing.T) {
 	for _, timeoutPath := range []string{"/", "/.well-known/security.txt"} {
 		t.Run(timeoutPath, func(t *testing.T) {
 			var requests atomic.Int32
+			// Block on a test-owned channel rather than the request context:
+			// a handler that returns on client cancellation can finish the
+			// chunked body just before the client's own deadline fires.
+			release := make(chan struct{})
 			server, roots := tlsFixture(t, "company.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				if r.URL.Path == timeoutPath {
@@ -473,12 +477,16 @@ func TestSecurityTXTDeadlineAndBaseFailureAreIndependent(t *testing.T) {
 						w.WriteHeader(200)
 						w.(http.Flusher).Flush()
 					}
-					<-r.Context().Done()
+					select {
+					case <-release:
+					case <-time.After(5 * time.Second):
+					}
 					return
 				}
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				io.WriteString(w, "Contact: mailto:security@company.com\nExpires: 2030-01-01T00:00:00Z\n")
 			}))
+			t.Cleanup(func() { close(release) })
 			config := DefaultConfig()
 			config.SecurityTXT, config.TimeoutMS = true, 200
 			started := time.Now()
@@ -609,5 +617,119 @@ func TestNetworkErrorsDoNotExposeArbitraryInput(t *testing.T) {
 	result := safeNetworkError("https://company.com/", errors.New("SECRET_TOKEN\x1b[31m"))
 	if result.Code != "NETWORK_ERROR" || strings.Contains(result.Message, "SECRET") {
 		t.Fatalf("unsafe error: %+v", result)
+	}
+}
+
+func TestScanReadsBoundedPageWithoutRetainingBody(t *testing.T) {
+	var calls atomic.Int32
+	page := `<html><head><meta name="generator" content="WordPress 6.4.2"><script src="https://cdn.vendor.example/jquery-3.5.1.min.js?k=PRIVATE_TOKEN"></script></head><body>BODY_SECRET_TEXT</body></html>`
+	server, roots := tlsFixture(t, "company.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Server", "nginx/1.24.0")
+		w.Header().Set("X-Powered-By", "PHP/8.2.1")
+		w.Header().Set("Set-Cookie", "BIGipServerweb_pool=COOKIE_SECRET; Secure; HttpOnly")
+		_, _ = io.WriteString(w, page)
+	}))
+	collector := testCollector(server, roots, nil)
+	observation, failures := collector.Collect(context.Background(), "https://company.com/", DefaultConfig(), "scan")
+	if len(failures) > 0 || calls.Load() != 1 {
+		t.Fatalf("request: %+v calls=%d", failures, calls.Load())
+	}
+	if observation.Page == nil || observation.Page.Status != "analyzed" || observation.Page.Generator != "WordPress 6.4.2" || len(observation.Page.ThirdPartyOrigins) != 1 || observation.Page.ThirdPartyOrigins[0].Origin != "https://cdn.vendor.example" {
+		t.Fatalf("page: %+v", observation.Page)
+	}
+	for _, id := range []string{"nginx", "php", "wordpress", "jquery", "f5-big-ip"} {
+		if technologyByID(observation.Technologies, id) == nil {
+			t.Fatalf("missing %s in %+v", id, observation.Technologies)
+		}
+	}
+	encoded, _ := json.Marshal(observation)
+	for _, secret := range []string{"BODY_SECRET_TEXT", "PRIVATE_TOKEN", "COOKIE_SECRET"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("observation retained %s: %s", secret, encoded)
+		}
+	}
+	config := DefaultConfig()
+	config.NoBody = true
+	observation, failures = collector.Collect(context.Background(), "https://company.com/", config, "scan")
+	if len(failures) > 0 || observation.Page == nil || observation.Page.Status != "skipped" || observation.Page.Reason != "DISABLED" || technologyByID(observation.Technologies, "wordpress") != nil || technologyByID(observation.Technologies, "nginx") == nil {
+		t.Fatalf("no-body: %+v %+v", observation.Page, observation.Technologies)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("page analysis made extra requests: %d", calls.Load())
+	}
+}
+
+func TestPageReadLimitsAndContentGates(t *testing.T) {
+	mode := ""
+	server, roots := tlsFixture(t, "company.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "large":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(strings.Repeat("a", maxPageBytes+4096)))
+		case "binary":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("<script src=https://x.example/a.js></script>"))
+		case "gzip":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write([]byte("not really gzip"))
+		case "xml":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<Error><Code>NoSuchBucket</Code></Error>")
+		}
+	}))
+	collector := testCollector(server, roots, nil)
+	for _, c := range []struct{ mode, status, reason string }{{"large", "truncated", ""}, {"binary", "skipped", "UNSUPPORTED_CONTENT_TYPE"}, {"gzip", "skipped", "ENCODED"}, {"xml", "analyzed", "TEXT_ONLY"}} {
+		mode = c.mode
+		observation, failures := collector.Collect(context.Background(), "https://company.com/", DefaultConfig(), "scan")
+		if len(failures) > 0 || observation.Page == nil || observation.Page.Status != c.status || observation.Page.Reason != c.reason {
+			t.Fatalf("%s: %+v %+v", c.mode, observation.Page, failures)
+		}
+		if c.mode == "large" && observation.Page.BytesRead != maxPageBytes {
+			t.Fatalf("read %d bytes", observation.Page.BytesRead)
+		}
+		if c.mode == "xml" && technologyByID(observation.Technologies, "unclaimed-s3") == nil {
+			t.Fatalf("text body markers not evaluated: %+v", observation.Technologies)
+		}
+	}
+}
+
+func TestRedirectDestinationIsRecordedNotFollowed(t *testing.T) {
+	var calls atomic.Int32
+	location := ""
+	server, roots := tlsFixture(t, "company.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if location != "" {
+			w.Header().Set("Location", location)
+		}
+		w.WriteHeader(http.StatusFound)
+	}))
+	collector := testCollector(server, roots, nil)
+	cases := []struct {
+		location, status, origin string
+		same                     bool
+	}{
+		{"https://login.Vendor.example/sso?state=TOKEN", "recorded", "https://login.vendor.example", false},
+		{"/next", "recorded", "https://company.com", true},
+		{"http://10.0.0.1/admin", "non-public", "", false},
+		{"javascript:alert(1)", "unsupported", "", false},
+		{"", "missing", "", false},
+	}
+	for _, c := range cases {
+		location = c.location
+		observation, failures := collector.Collect(context.Background(), "https://company.com/", DefaultConfig(), "scan")
+		redirect := observation.HTTP.Redirect
+		if len(failures) > 0 || redirect == nil || redirect.Status != c.status || redirect.Origin != c.origin || redirect.SameHost != c.same {
+			t.Fatalf("%q: %+v %+v", c.location, redirect, failures)
+		}
+		if observation.Page.Reason != "REDIRECT" {
+			t.Fatalf("redirect body read: %+v", observation.Page)
+		}
+	}
+	if calls.Load() != int32(len(cases)) {
+		t.Fatalf("redirect followed: %d calls", calls.Load())
 	}
 }

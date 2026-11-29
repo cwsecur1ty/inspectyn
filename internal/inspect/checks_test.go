@@ -72,11 +72,11 @@ func TestHSTSQuotedAndInvalidDirectives(t *testing.T) {
 			continue
 		}
 		t.Run(value, func(t *testing.T) {
-			assertCheckIDs(t, editedFindings(func(ob *Observation) { ob.HTTP.Headers["strict-transport-security"] = []string{value} }), "SPECTYN_HSTS_INVALID")
+			assertCheckIDs(t, editedFindings(func(ob *Observation) { ob.HTTP.Headers["strict-transport-security"] = []string{value} }), "INSPECTYN_HSTS_INVALID")
 		})
 	}
-	assertCheckIDs(t, editedFindings(func(ob *Observation) { delete(ob.HTTP.Headers, "strict-transport-security") }), "SPECTYN_HSTS_MISSING")
-	assertCheckIDs(t, editedFindings(func(ob *Observation) { ob.HTTP.Headers["strict-transport-security"] = []string{"max-age=000"} }), "SPECTYN_HSTS_DISABLED")
+	assertCheckIDs(t, editedFindings(func(ob *Observation) { delete(ob.HTTP.Headers, "strict-transport-security") }), "INSPECTYN_HSTS_MISSING")
+	assertCheckIDs(t, editedFindings(func(ob *Observation) { ob.HTTP.Headers["strict-transport-security"] = []string{"max-age=000"} }), "INSPECTYN_HSTS_DISABLED")
 	assertCheckIDs(t, editedFindings(func(ob *Observation) {
 		ob.URL = "http://example.com/"
 		delete(ob.HTTP.Headers, "strict-transport-security")
@@ -89,7 +89,7 @@ func TestHTTPContextAndDuplicateFields(t *testing.T) {
 			ob.HTTP.Headers["content-type"] = contentType
 			delete(ob.HTTP.Headers, "content-security-policy")
 		})
-		assertCheckIDs(t, findings, "SPECTYN_CONTENT_TYPE_UNASSESSED")
+		assertCheckIDs(t, findings, "INSPECTYN_CONTENT_TYPE_UNASSESSED")
 		if findings[0].State != "Not assessable" {
 			t.Fatal("ambiguous response context must stay unresolved")
 		}
@@ -99,9 +99,9 @@ func TestHTTPContextAndDuplicateFields(t *testing.T) {
 		values []string
 		rule   string
 	}{
-		{"strict-transport-security", []string{"max-age=10", "max-age=10"}, "SPECTYN_HSTS_INVALID"},
-		{"x-content-type-options", []string{"nosniff", "nosniff"}, "SPECTYN_NOSNIFF_MISSING_OR_INVALID"},
-		{"x-frame-options", []string{"DENY", "DENY"}, "SPECTYN_FRAMING_POLICY_MISSING"},
+		{"strict-transport-security", []string{"max-age=10", "max-age=10"}, "INSPECTYN_HSTS_INVALID"},
+		{"x-content-type-options", []string{"nosniff", "nosniff"}, "INSPECTYN_NOSNIFF_MISSING_OR_INVALID"},
+		{"x-frame-options", []string{"DENY", "DENY"}, "INSPECTYN_FRAMING_POLICY_MISSING"},
 	} {
 		findings := editedFindings(func(ob *Observation) {
 			ob.HTTP.Headers[item.name] = item.values
@@ -120,7 +120,7 @@ func TestHTTPContextAndDuplicateFields(t *testing.T) {
 	assertCheckIDs(t, editedFindings(func(ob *Observation) {
 		ob.HTTP.Headers["content-type"] = []string{"application/json"}
 		delete(ob.HTTP.Headers, "x-content-type-options")
-	}), "SPECTYN_NOSNIFF_MISSING_OR_INVALID")
+	}), "INSPECTYN_NOSNIFF_MISSING_OR_INVALID")
 	assertCheckIDs(t, editedFindings(func(ob *Observation) {
 		delete(ob.HTTP.Headers, "content-type")
 		ob.HTTP.Headers["Content-Type"] = []string{"text/html"}
@@ -132,7 +132,7 @@ func TestCSPAndFramingPolicies(t *testing.T) {
 		delete(ob.HTTP.Headers, "content-security-policy")
 		ob.HTTP.Headers["content-security-policy-report-only"] = []string{"frame-ancestors 'none'"}
 	})
-	assertCheckIDs(t, findings, "SPECTYN_CSP_MISSING", "SPECTYN_FRAMING_POLICY_MISSING")
+	assertCheckIDs(t, findings, "INSPECTYN_CSP_MISSING", "INSPECTYN_FRAMING_POLICY_MISSING")
 	if !strings.Contains(findings[0].Evidence, "report-only") {
 		t.Fatal("report-only policy must not imply enforcement")
 	}
@@ -146,7 +146,7 @@ func TestCSPAndFramingPolicies(t *testing.T) {
 		assertCheckIDs(t, editedFindings(func(ob *Observation) {
 			ob.HTTP.Headers["content-security-policy"] = csp
 			ob.HTTP.Headers["x-frame-options"] = []string{"DENY"}
-		}), "SPECTYN_FRAMING_POLICY_BROAD")
+		}), "INSPECTYN_FRAMING_POLICY_BROAD")
 	}
 	for _, csp := range [][]string{{"frame-ancestors *, frame-ancestors 'none'"}, {"frame-ancestors *", "frame-ancestors 'none'"}, {"frame-ancestors"}, {"frame-ancestors *, frame-ancestors"}} {
 		assertCheckIDs(t, editedFindings(func(ob *Observation) { ob.HTTP.Headers["content-security-policy"] = csp }))
@@ -162,9 +162,9 @@ func TestHTTPNonDocumentResponses(t *testing.T) {
 		if status < 300 {
 			assertCheckIDs(t, findings)
 		} else if status < 400 {
-			assertCheckIDs(t, findings, "SPECTYN_HTTP_REDIRECT")
+			assertCheckIDs(t, findings, "INSPECTYN_HTTP_REDIRECT")
 		} else {
-			assertCheckIDs(t, findings, "SPECTYN_HTTP_ERROR_RESPONSE")
+			assertCheckIDs(t, findings, "INSPECTYN_HTTP_ERROR_RESPONSE")
 		}
 	}
 }
@@ -175,9 +175,9 @@ func TestTLSExpiryExactBoundariesAndUnknowns(t *testing.T) {
 		severity  string
 		rule      string
 	}{
-		{30*24*time.Hour + time.Second, "", ""}, {30 * 24 * time.Hour, "medium", "SPECTYN_TLS_EXPIRING"},
-		{7*24*time.Hour + time.Second, "medium", "SPECTYN_TLS_EXPIRING"}, {7 * 24 * time.Hour, "high", "SPECTYN_TLS_EXPIRING"},
-		{time.Second, "high", "SPECTYN_TLS_EXPIRING"}, {0, "high", "SPECTYN_TLS_EXPIRED"}, {-time.Hour, "high", "SPECTYN_TLS_EXPIRED"},
+		{30*24*time.Hour + time.Second, "", ""}, {30 * 24 * time.Hour, "medium", "INSPECTYN_TLS_EXPIRING"},
+		{7*24*time.Hour + time.Second, "medium", "INSPECTYN_TLS_EXPIRING"}, {7 * 24 * time.Hour, "high", "INSPECTYN_TLS_EXPIRING"},
+		{time.Second, "high", "INSPECTYN_TLS_EXPIRING"}, {0, "high", "INSPECTYN_TLS_EXPIRED"}, {-time.Hour, "high", "INSPECTYN_TLS_EXPIRED"},
 	} {
 		findings := editedFindings(func(ob *Observation) { ob.TLS.ValidTo = checksNow.Add(item.remaining).Format(time.RFC3339Nano) })
 		if item.rule == "" {
@@ -191,13 +191,13 @@ func TestTLSExpiryExactBoundariesAndUnknowns(t *testing.T) {
 	}
 	for _, value := range []string{"", "bad timestamp"} {
 		findings := editedFindings(func(ob *Observation) { ob.TLS.ValidTo = value })
-		assertCheckIDs(t, findings, "SPECTYN_TLS_EXPIRY_UNKNOWN")
+		assertCheckIDs(t, findings, "INSPECTYN_TLS_EXPIRY_UNKNOWN")
 		if findings[0].State != "Not assessable" {
 			t.Fatal("unknown expiry must be unresolved")
 		}
 	}
 	findings := editedFindings(func(ob *Observation) { ob.TLS.Authorized = false })
-	assertCheckIDs(t, findings, "SPECTYN_TLS_INVALID")
+	assertCheckIDs(t, findings, "INSPECTYN_TLS_INVALID")
 	if findings[0].State != "Not assessable" {
 		t.Fatal("unverified TLS must be unresolved")
 	}
@@ -210,7 +210,7 @@ func TestDNSFailuresSkippedAndAbsent(t *testing.T) {
 	}
 	ob := Observation{Hostname: "example.com", DNS: &DNSObservation{A: DNSResult{Status: "error", Error: "SECRET_DNS"}, SPF: DNSResult{Status: "error", Error: "SECRET_DNS"}, DMARC: DNSResult{Status: "error"}}}
 	findings := EvaluateObservation(ob, checksNow)
-	assertCheckIDs(t, findings, "SPECTYN_DNS_CHECK_INCOMPLETE")
+	assertCheckIDs(t, findings, "INSPECTYN_DNS_CHECK_INCOMPLETE")
 	if findings[0].State != "Not assessable" || !strings.Contains(findings[0].Evidence, "A, SPF, DMARC") {
 		t.Fatal("failed DNS must be explicitly unresolved")
 	}
@@ -220,7 +220,7 @@ func TestDNSFailuresSkippedAndAbsent(t *testing.T) {
 	}
 	ob.DNS = &DNSObservation{SPF: DNSResult{Status: "absent"}, DMARC: DNSResult{Status: "absent"}}
 	findings = EvaluateObservation(ob, checksNow)
-	assertCheckIDs(t, findings, "SPECTYN_SPF_NOT_OBSERVED", "SPECTYN_DMARC_NOT_OBSERVED")
+	assertCheckIDs(t, findings, "INSPECTYN_SPF_NOT_OBSERVED", "INSPECTYN_DMARC_NOT_OBSERVED")
 	if findings[1].Severity != "info" || !strings.Contains(findings[1].Evidence, "parent-domain policy may apply") {
 		t.Fatal("DMARC absence overstates coverage")
 	}
@@ -237,10 +237,10 @@ func dnsFindings(kind string, records ...string) []Finding {
 }
 
 func TestSPFPolicyOrdering(t *testing.T) {
-	assertCheckIDs(t, dnsFindings("spf", "v=spf1 -all", "v=spf1 ~all"), "SPECTYN_SPF_MULTIPLE")
+	assertCheckIDs(t, dnsFindings("spf", "v=spf1 -all", "v=spf1 ~all"), "INSPECTYN_SPF_MULTIPLE")
 	for _, policy := range []string{"v=spf1 all", "v=spf1 +all", "v=spf1 include:example.org +all"} {
 		findings := dnsFindings("spf", policy)
-		assertCheckIDs(t, findings, "SPECTYN_SPF_ALLOW_ALL")
+		assertCheckIDs(t, findings, "INSPECTYN_SPF_ALLOW_ALL")
 		if findings[0].Severity != "high" {
 			t.Fatal("allow-all should be high")
 		}
@@ -249,24 +249,24 @@ func TestSPFPolicyOrdering(t *testing.T) {
 		assertCheckIDs(t, dnsFindings("spf", policy))
 	}
 	for _, policy := range []string{"v=spf1 ~all", "v=spf1 ?all"} {
-		assertCheckIDs(t, dnsFindings("spf", policy), "SPECTYN_SPF_SOFT_POLICY")
+		assertCheckIDs(t, dnsFindings("spf", policy), "INSPECTYN_SPF_SOFT_POLICY")
 	}
-	assertCheckIDs(t, dnsFindings("spf", "v=spf1 mx"), "SPECTYN_SPF_IMPLICIT_NEUTRAL")
+	assertCheckIDs(t, dnsFindings("spf", "v=spf1 mx"), "INSPECTYN_SPF_IMPLICIT_NEUTRAL")
 	for _, policy := range []string{"v=spf1 redirect=a.example redirect=b.example", "v=spf1 all:anything", "v=spf1\n-all"} {
-		assertCheckIDs(t, dnsFindings("spf", policy), "SPECTYN_SPF_INVALID")
+		assertCheckIDs(t, dnsFindings("spf", policy), "INSPECTYN_SPF_INVALID")
 	}
 	assertCheckIDs(t, dnsFindings("spf", "unrelated-verification=record", "v=spf1 -all"))
 }
 
 func TestDMARCMonitoringAmbiguityAndCurrentTestMode(t *testing.T) {
-	assertCheckIDs(t, dnsFindings("dmarc", "v=DMARC1; p=reject", "v=DMARC1; p=none"), "SPECTYN_DMARC_MULTIPLE")
+	assertCheckIDs(t, dnsFindings("dmarc", "v=DMARC1; p=reject", "v=DMARC1; p=none"), "INSPECTYN_DMARC_MULTIPLE")
 	for _, policy := range []string{"v=DMARC1; p=nonsense", "v=dmarc1; p=reject", "v=DMARC1; p=reject; p=none", "v=DMARC1; sp=bad", "v=DMARC1; t=maybe"} {
-		assertCheckIDs(t, dnsFindings("dmarc", policy), "SPECTYN_DMARC_INVALID")
+		assertCheckIDs(t, dnsFindings("dmarc", policy), "INSPECTYN_DMARC_INVALID")
 	}
 	for _, policy := range []string{"v=DMARC1", "v = DMARC1; p=none"} {
-		assertCheckIDs(t, dnsFindings("dmarc", policy), "SPECTYN_DMARC_MONITORING")
+		assertCheckIDs(t, dnsFindings("dmarc", policy), "INSPECTYN_DMARC_MONITORING")
 	}
-	assertCheckIDs(t, dnsFindings("dmarc", "v=DMARC1; p=reject; t=y"), "SPECTYN_DMARC_TEST_MODE")
+	assertCheckIDs(t, dnsFindings("dmarc", "v=DMARC1; p=reject; t=y"), "INSPECTYN_DMARC_TEST_MODE")
 	for _, policy := range []string{"v=DMARC1; p=quarantine", "v=DMARC1;\tp=reject", "v=DMARC1; p=reject; pct=0", "v=DMARC1; p=reject; t=n; np=reject"} {
 		assertCheckIDs(t, dnsFindings("dmarc", policy))
 	}

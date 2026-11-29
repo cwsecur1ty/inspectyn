@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
+	"github.com/cwsecur1ty/inspectyn/internal/intel"
 )
 
 func runnerRequest() Request {
@@ -574,8 +575,20 @@ func TestRunnerHelperProcess(t *testing.T) {
 		report.Observations = append(report.Observations, inspect.Observation{URL: target, Hostname: parsed.Hostname(), Addresses: []string{}, ObservedAt: report.GeneratedAt})
 	}
 	finding := inspect.Finding{Target: config.Targets[0], RuleID: "TEST_FINDING", Severity: "high", Title: "Test finding", Evidence: "Supplied test evidence", Remediation: "Review test evidence"}
+	if config.Intel != nil {
+		report.ThreatContext = &inspect.ThreatContext{Statement: "fixture", MaxAgeDays: 14, Candidates: []inspect.ExploitCandidate{{Target: config.Targets[0], TechnologyID: "nginx", Technology: "nginx"}}}
+	}
+	report.Surface = &inspect.Surface{Nodes: []inspect.SurfaceNode{}, Edges: []inspect.SurfaceEdge{}, Highlights: []string{}}
 	code := 0
 	switch mode {
+	case "threat-outside":
+		report.ThreatContext.Candidates[0].Target = "https://unrequested.example/"
+	case "threat-unrequested":
+		report.ThreatContext = &inspect.ThreatContext{Statement: "fixture"}
+	case "page-when-disabled":
+		report.Observations[0].Page = &inspect.PageObservation{Status: "analyzed", ThirdPartyOrigins: []inspect.OriginReference{}}
+	case "surface-scope":
+		report.Surface.Nodes = append(report.Surface.Nodes, inspect.SurfaceNode{ID: "host:unrequested.example", Type: "host", Label: "unrequested.example", InScope: true})
 	case "enriched":
 		report.Observations[0] = enrichedObservation(config.Targets[0], report.GeneratedAt)
 	case "finding":
@@ -646,4 +659,53 @@ func TestRunnerHelperProcess(t *testing.T) {
 		fmt.Fprintln(os.Stdout, "{}")
 	}
 	os.Exit(code)
+}
+
+func TestRunnerPassesIntelOnlyWhenRequested(t *testing.T) {
+	runner, capturePath := testedRunner(t, "ok")
+	request := runnerRequest()
+	request.Intel = true
+	if _, err := runner.Run(context.Background(), request); err == nil || !strings.Contains(err.Error(), "no threat intel files were loaded") {
+		t.Fatalf("intel without loaded files: %v", err)
+	}
+	runner.SetIntel(inspect.IntelConfig{KEV: "/intel/kev.json", MaxAgeDays: 7}, []intel.Source{{Kind: "kev", File: "kev.json", SHA256: strings.Repeat("a", 64), Entries: 1}})
+	result, err := runner.Run(context.Background(), request)
+	if err != nil || result.Report == nil || result.Report.ThreatContext == nil {
+		t.Fatalf("intel run: %+v %v", result, err)
+	}
+	var capture helperCapture
+	data, _ := os.ReadFile(capturePath)
+	if json.Unmarshal(data, &capture) != nil || capture.Config.Intel == nil || capture.Config.Intel.KEV != "/intel/kev.json" || capture.Config.Intel.MaxAgeDays != 7 {
+		t.Fatalf("intel config not passed: %s", data)
+	}
+	request.Intel = false
+	if result, err = runner.Run(context.Background(), request); err != nil || result.Report.ThreatContext != nil {
+		t.Fatalf("intel applied without request: %+v %v", result, err)
+	}
+	data, _ = os.ReadFile(capturePath)
+	var second helperCapture
+	if json.Unmarshal(data, &second) != nil || second.Config.Intel != nil {
+		t.Fatalf("intel config leaked into run: %s", data)
+	}
+	if sources := runner.IntelSources(); len(sources) != 1 || sources[0].File != "kev.json" {
+		t.Fatalf("sources: %+v", sources)
+	}
+}
+
+func TestRunnerRejectsDerivedSectionsOutsideRequest(t *testing.T) {
+	cases := map[string]func(*Request){
+		"threat-outside":     func(r *Request) { r.Intel = true },
+		"threat-unrequested": func(r *Request) {},
+		"page-when-disabled": func(r *Request) { r.NoBody = true },
+		"surface-scope":      func(r *Request) {},
+	}
+	for mode, adjust := range cases {
+		runner, _ := testedRunner(t, mode)
+		runner.SetIntel(inspect.IntelConfig{KEV: "/intel/kev.json"}, []intel.Source{{Kind: "kev", File: "kev.json"}})
+		request := runnerRequest()
+		adjust(&request)
+		if result, err := runner.Run(context.Background(), request); err == nil {
+			t.Errorf("%s accepted: %+v", mode, result)
+		}
+	}
 }

@@ -22,6 +22,12 @@ go build -o inspectyn-web.exe ./cmd/inspectyn-web
 ./inspectyn-web.exe --cli ./inspectyn.exe --port 8788
 ```
 
+To offer threat context to runs, pass local intelligence files when starting the server. They are validated at startup, listed in the run options, and re-read by the CLI for each run. Nothing is downloaded.
+
+```sh
+./inspectyn-web --cli ./inspectyn --kev known_exploited_vulnerabilities.json --epss epss_scores.csv --intel exploited-tech.json --intel-max-age 14
+```
+
 Open the URL printed by the server, normally `http://127.0.0.1:8788/`. Use `--port 0` to choose an available local port and open the printed URL. The listener remains on `127.0.0.1`; there is no option to bind to a public interface. Stop the server with Ctrl+C.
 
 `--cli` selects the executable used for jobs. Choose the native binary you built and trust; the server runs it directly without a shell. The CLI and web executable must report the same version. Build both from the same source revision.
@@ -41,12 +47,21 @@ Two options add checks:
 | --- | --- |
 | DNS details (NS and canonical name) | Queries NS records and the canonical name for each exact hostname. Available for scan and recon. Off by default. |
 | Check security.txt (one extra request) | Fetches `https://<target-host>/.well-known/security.txt` during a scan, with a 64 KiB body limit and no redirects. Off by default; unavailable in recon. |
+| Analyze page content (no extra request) | Reads up to 512 KiB of the response already received to identify technologies and third-party origins. The body is not kept. On by default for scans. |
+| Apply threat intel | Matches observed technologies against the intel files the server was started with. Available only when files were loaded; on by default when they were. |
 
 The SPF, DMARC, and MX option is independent of DNS details. DNS results come from the machine's configured resolver and do not establish authoritative DNS state. The security.txt observation records status, field counts, expiry, canonical matching, and parsing issues; it does not verify a signature or retain contact values or the response body.
 
 The local browser interface does not permit scanning private or internal endpoints. Assess only targets you own or are authorized to test.
 
 One job can run at a time. Cancel interrupts the active CLI process. The interface retains the ten most recent jobs in memory; older jobs are evicted, and restarting the server clears the history. Incomplete or cancelled jobs must not be treated as passing assessments.
+
+Results have four views:
+
+- **Findings**: every finding with its evidence, state and remediation.
+- **Threat context**: intel sources with snapshot dates and hashes, candidates ordered by assessment (version in range first), KEV, ransomware, EPSS and actor context, and the technologies observed for each target.
+- **Surface map**: an interactive graph of hosts, addresses, aliases, certificates, related names, providers, technologies and third-party origins. Filter node types, then select a node to see its attributes and connections. Related assets are recorded, not scanned.
+- **Observations**: the raw evidence per target, including page analysis, redirects and technologies.
 
 Completed report data can be viewed or downloaded as JSON, HTML, Markdown, or text. Downloads preserve the observation metadata without making another request to the targets. A severity-gate result of `1` or `2` can still include a useful report; see [exit codes](../README.md#exit-codes). Review findings and errors alongside the exit code.
 
@@ -56,15 +71,15 @@ The server removes temporary CLI configuration files after use and does not pers
 
 Requests are checked for valid input, the expected Host and Origin, and a session CSRF token where required. These protections complement the fixed loopback listener. They are not user authentication and do not protect against other local processes that can access the service.
 
-This version supports native `scan` and `recon` jobs. Offline JavaScript evidence reviews, saved-report imports, user accounts, and shared or hosted access are outside the web interface's scope. Use `inspectyn-js` for [offline reviews and saved reports](usage.md#offline-reviews).
+This version supports native `scan` and `recon` jobs. Offline JavaScript evidence reviews, saved-report imports, intel uploads from the browser, user accounts, and shared or hosted access are outside the web interface's scope. Use `inspectyn-js` for [offline reviews and saved reports](usage.md#offline-reviews).
 
 Do not expose the interface through a reverse proxy, tunnel, or port forwarding. See [security reporting and data handling](../SECURITY.md#optional-local-web-interface).
 
 ## Development checks
 
-The JSON request to `POST /api/jobs` uses `kind`, `targets`, `dns`, `dnsDetails`, `securityTxt`, `timeoutMs`, `concurrency`, and `failOn`. The new booleans default to false when omitted. `securityTxt: true` with `kind: "recon"` is rejected before execution. Check options pass through the temporary CLI configuration; targets never become shell arguments.
+The JSON request to `POST /api/jobs` uses `kind`, `targets`, `dns`, `dnsDetails`, `securityTxt`, `noBody`, `intel`, `timeoutMs`, `concurrency`, and `failOn`. The booleans default to false when omitted. `securityTxt: true` with `kind: "recon"` is rejected before execution; `noBody` is ignored for recon. `intel: true` is rejected when the server has no intel files. `GET /api/session` reports `intel.available` and the loaded sources. Check options pass through the temporary CLI configuration; targets never become shell arguments.
 
-The web runner strictly decodes CLI reports, checks target and security.txt URL scope, and verifies the report's exit code and coverage metadata. Complete reports must include explicitly requested DNS details and security.txt results; incomplete runs can retain evidence from the phases that finished. Downloads use the shared native report renderer.
+The web runner strictly decodes CLI reports, checks target and security.txt URL scope, rejects page analysis that was not requested, threat context that does not match the request or names an out-of-scope target, and surface nodes marked in scope that were not requested, and verifies the report's exit code and coverage metadata. Complete reports must include explicitly requested DNS details and security.txt results; incomplete runs can retain evidence from the phases that finished. Downloads use the shared native report renderer.
 
 ```sh
 go test ./...

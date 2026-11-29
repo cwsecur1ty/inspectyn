@@ -33,6 +33,11 @@ func Run(ctx context.Context, kind string, config Config, collector TargetCollec
 	if err != nil {
 		return Report{}, err
 	}
+	// Intel is loaded before any network activity so a bad file fails fast.
+	intelSet, err := loadIntel(config.Intel, time.Now().UTC())
+	if err != nil {
+		return Report{}, err
+	}
 	if collector == nil {
 		collector = NewCollector()
 	}
@@ -80,26 +85,46 @@ func Run(ctx context.Context, kind string, config Config, collector TargetCollec
 		GeneratedAt: now.Format(time.RFC3339Nano), Complete: true, Targets: config.Targets,
 		Findings: []Finding{}, Errors: []CheckError{}, Observations: []Observation{},
 		Context: map[string]any{"dns": config.DNS, "dnsDetails": config.DNSDetails, "securityTxt": config.SecurityTXT, "concurrency": config.Concurrency,
-			"maxTargets": MaxTargets, "timeoutMsPerPhase": config.TimeoutMS,
+			"maxTargets": MaxTargets, "timeoutMsPerPhase": config.TimeoutMS, "pageAnalysis": kind == "scan" && !config.NoBody,
+			"fingerprints": FingerprintVersion(), "threatIntel": intelSet != nil,
 			"scope": "Exact configured names; no crawling, subdomain enumeration or redirect following."}}
 	if kind == "recon" {
 		report.Context["scope"] = "DNS records for exact configured names. No HTTPS requests or subdomain enumeration."
-	} else if config.SecurityTXT {
-		report.Context["scope"] = "Configured HTTPS endpoints and each origin's /.well-known/security.txt; no crawling, subdomain enumeration or redirect following."
+	} else {
+		scope := "Configured HTTPS endpoints"
+		if config.SecurityTXT {
+			scope += " and each origin's /.well-known/security.txt"
+		}
+		scope += "; no crawling, subdomain enumeration or redirect following."
+		if !config.NoBody {
+			scope += fmt.Sprintf(" The endpoint response body is read up to %d KiB for passive analysis and is not retained.", maxPageBytes/1024)
+		}
+		report.Context["scope"] = scope
 	}
+	dangling := map[string]bool{}
 	for _, result := range results {
 		if result.observation.Hostname != "" {
 			report.Observations = append(report.Observations, result.observation)
 			report.Findings = append(report.Findings, EvaluateObservation(result.observation, now)...)
+			if finding, ok := evaluateDangling(result.observation, result.errors); ok {
+				report.Findings = append(report.Findings, finding)
+				dangling[result.observation.Hostname] = true
+			}
 		}
 		report.Errors = append(report.Errors, result.errors...)
 		for _, checkError := range result.errors {
 			if checkError.Code == "TLS_CERTIFICATE_INVALID" {
-				report.Findings = append(report.Findings, Finding{RuleID: "SPECTYN_TLS_INVALID", Severity: "high",
+				report.Findings = append(report.Findings, Finding{RuleID: "INSPECTYN_TLS_INVALID", Severity: "high",
 					Title: "TLS certificate verification failed", Evidence: checkError.Message, Target: checkError.Target,
 					Remediation: "Check the certificate hostname, validity and complete chain."})
 			}
 		}
+	}
+	report.Surface = BuildSurface(report.Observations, config.Targets, dangling)
+	if intelSet != nil {
+		var findings []Finding
+		report.ThreatContext, findings = buildThreatContext(intelSet, report.Observations)
+		report.Findings = append(report.Findings, findings...)
 	}
 	if len(report.Errors) > 0 {
 		report.Complete = false

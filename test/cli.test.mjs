@@ -90,7 +90,7 @@ test('scan reports every certificate verification failure as a TLS finding', asy
     const report = await scan({schemaVersion:1,targets:['https://one.company.com'],dns:false},async () => {
       throw Object.assign(Error('sensitive remote diagnostic'),{code});
     });
-    assert.deepEqual(report.findings.map(finding => finding.ruleId),['SPECTYN_TLS_INVALID'],code);
+    assert.deepEqual(report.findings.map(finding => finding.ruleId),['INSPECTYN_TLS_INVALID'],code);
     assert.doesNotMatch(report.errors[0].message,/could not complete/,code);
   }
 });
