@@ -409,12 +409,13 @@ func readPage(ctx context.Context, response *http.Response, base *url.URL) (*Pag
 		return skippedPage("ENCODED"), nil
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxPageBytes+1))
-	if err != nil {
-		code := safeNetworkError("", err).Code
+	// A read that ends after the caller cancelled can be cut short by the
+	// connection teardown, so it is an error even when it returned cleanly.
+	if err != nil || ctx.Err() != nil {
 		if ctx.Err() != nil {
-			code = safeNetworkError("", ctx.Err()).Code
+			err = ctx.Err()
 		}
-		return &PageObservation{Status: "error", Reason: code, BytesRead: len(body), ThirdPartyOrigins: []OriginReference{}}, nil
+		return &PageObservation{Status: "error", Reason: safeNetworkError("", err).Code, BytesRead: len(body), ThirdPartyOrigins: []OriginReference{}}, nil
 	}
 	truncated := len(body) > maxPageBytes
 	if truncated {
@@ -452,6 +453,11 @@ func (c *Collector) requestSecurityTXT(ctx context.Context, target, address stri
 		body, err = io.ReadAll(io.LimitReader(response.Body, maxSecurityTXTBytes+1))
 		if err != nil {
 			return failure("BODY_READ_FAILED", response.StatusCode), err
+		}
+		// As in readPage: a body that ends after cancellation may be partial,
+		// so it must not be parsed as the site's security.txt.
+		if ctx.Err() != nil {
+			return failure(safeNetworkError("", ctx.Err()).Code, response.StatusCode), ctx.Err()
 		}
 		if len(body) > maxSecurityTXTBytes {
 			return failure("BODY_LIMIT", response.StatusCode), failNetwork("SECURITY_TXT_INCOMPLETE", "The security.txt response exceeds the body limit.")

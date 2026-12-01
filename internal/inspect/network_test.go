@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -695,6 +696,50 @@ func TestPageReadLimitsAndContentGates(t *testing.T) {
 			t.Fatalf("text body markers not evaluated: %+v", observation.Technologies)
 		}
 	}
+}
+
+func TestReadPageHonorsCallerCancellationMidBody(t *testing.T) {
+	base, _ := url.Parse("https://company.com/")
+	partial := `<html><head><meta name="generator" content="WordPress 6.4.2"><script src="https://cdn.vendor.example/app.js"></script></head><body>`
+	for _, c := range []struct {
+		name string
+		end  error
+	}{{"body ends cleanly after cancellation", io.EOF}, {"body read fails after cancellation", errors.New("connection reset")}} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			response := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+				Body:       io.NopCloser(&cancelMidBody{data: []byte(partial), cancel: cancel, end: c.end}),
+			}
+			page, features := readPage(ctx, response, base)
+			if page == nil || page.Status != "error" || page.Reason != "CANCELED" || features != nil {
+				t.Fatalf("page: %+v features: %+v", page, features)
+			}
+			if page.Generator != "" || page.ExternalScripts != 0 || len(page.ThirdPartyOrigins) != 0 {
+				t.Fatalf("cancelled read recorded page analysis: %+v", page)
+			}
+		})
+	}
+}
+
+// cancelMidBody returns part of a page, then cancels the caller's context
+// before the read ends, the way a connection teardown can race a cancellation.
+type cancelMidBody struct {
+	data   []byte
+	cancel context.CancelFunc
+	end    error
+}
+
+func (b *cancelMidBody) Read(p []byte) (int, error) {
+	if len(b.data) > 0 {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	b.cancel()
+	return 0, b.end
 }
 
 func TestRedirectDestinationIsRecordedNotFollowed(t *testing.T) {
