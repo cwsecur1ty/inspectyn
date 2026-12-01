@@ -19,6 +19,10 @@
 - Rule IDs use the `INSPECTYN_` prefix. Reports from 0.2.0 and earlier used `SPECTYN_`; see the [alias table](docs/usage.md#rule-id-aliases-030).
 - Scans read the response body by default for page analysis.
 
+### Fixed
+
+- A scan cancelled while reading a page or security.txt body no longer records the partial body as a complete result. The page is reported with status `error`, and security.txt as `SECURITY_TXT_INCOMPLETE`.
+
 ## 0.2.0
 
 - Published release. See the [GitHub release](https://github.com/cwsecur1ty/inspectyn/releases/tag/v0.2.0).
