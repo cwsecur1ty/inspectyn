@@ -53,6 +53,9 @@ func build(out string) error {
 			return err
 		}
 		binary := filepath.Join(temp, name)
+		// Archives ship only the CLI. If inspectyn-web is ever added, its archives
+		// must also include internal/webkit/assets/fonts/LICENSE-Geist.txt (SIL OFL
+		// 1.1 for the Geist fonts embedded in the web console).
 		command := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", binary, "./cmd/inspectyn")
 		for _, entry := range os.Environ() {
 			key := strings.SplitN(entry, "=", 2)[0]

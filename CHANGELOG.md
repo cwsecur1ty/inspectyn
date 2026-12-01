@@ -11,6 +11,7 @@
 - Dangling-DNS review candidates: `INSPECTYN_DNS_DANGLING_CANDIDATE`.
 - Redirect destinations are recorded as origins (never requested), and `INSPECTYN_HTTP_REDIRECT` evidence names them.
 - Web console: page analysis and threat intel run options, Threat context and Surface map views, and `--kev`, `--epss`, `--intel` and `--intel-max-age` server flags.
+- Web console redesign: verdict-first overview with needs-attention triage cards and a surface preview, findings as filterable review cards, light and dark themes, a technologies view, and a rebuilt surface map with zoom, grouped certificate names and edges coloured by type. The console bundles the Geist and Geist Mono fonts (SIL OFL 1.1) and its CSP allows `font-src 'self'`.
 - Certificate details, cookie attribute checks, `--dns-details`, `--security-txt` and the `inspectyn-web` local console.
 - Fictional intel fixtures in `examples/threat/`.
 

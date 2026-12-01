@@ -3,80 +3,166 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>Inspectyn | Local console</title>
+  <meta name="color-scheme" content="dark light">
+  <title>Inspectyn</title>
+  <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to workbench</a>
+  <a class="skip-link" href="#main">Skip to results</a>
   <header class="topbar">
-    <h1>Inspectyn</h1>
-    <div class="session-state"><span id="connection-state">Connecting</span><span id="version"></span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>Inspectyn</h1><span id="version" class="version"></span></div>
+    <div class="topbar-status">
+      <span id="connection-state" class="connection" data-connected="false">Connecting</span>
+      <span id="intel-state" class="intel-state" hidden></span>
+    </div>
+    <div class="topbar-actions">
+      <button id="theme-toggle" class="button ghost small" type="button" aria-label="Theme: follow system">System</button>
+      <button id="new-run" class="button primary" type="button">New run <span aria-hidden="true">+</span></button>
+    </div>
   </header>
-  <main id="main" class="workspace">
-    <div id="connection-error" class="notice error-notice" hidden><p id="connection-message"></p><button id="reconnect" class="button secondary" type="button">Reconnect</button></div>
-    <div class="workbench">
-      <aside class="sidebar" aria-label="Run configuration and history">
-        <section class="panel run-panel" aria-labelledby="run-heading">
-          <div class="panel-heading"><h2 id="run-heading">New run</h2><span id="target-limit" class="quiet">Up to 20 targets</span></div>
-          <form id="run-form" novalidate>
-            <fieldset class="mode-picker"><legend>Check type</legend><div class="mode-options"><label><input type="radio" name="kind" value="scan" checked><span>HTTPS scan</span></label><label><input type="radio" name="kind" value="recon"><span>DNS recon</span></label></div></fieldset>
-            <p id="mode-help" class="field-help">One HTTPS response per endpoint. Redirects are not followed.</p>
-            <div class="field-label"><label for="targets">Targets</label><span id="target-count" class="quiet">0 / 20</span></div>
-            <textarea id="targets" name="targets" rows="5" required spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="target-help target-error" placeholder="https://your-domain.com&#10;https://api.your-domain.com/health"></textarea>
-            <p id="target-help" class="field-help">One authorized HTTPS URL per line. Public hosts on port 443 only.</p>
-            <p id="target-error" class="field-error" hidden></p>
-            <details id="advanced" class="advanced"><summary>Run options</summary><div class="advanced-fields">
-              <label class="checkbox-label"><input id="dns" type="checkbox" checked><span>Include SPF, DMARC, and MX</span></label>
-              <p class="field-help">Address lookups always run. Mail policies are checked at the exact hostname.</p>
-              <label class="checkbox-label"><input id="dns-details" type="checkbox"><span>DNS details (NS and canonical name)</span></label>
-              <label class="checkbox-label"><input id="security-txt" type="checkbox" aria-describedby="security-txt-help"><span>Check security.txt (one extra request)</span></label>
-              <p id="security-txt-help" class="field-help">HTTPS scans only. Requests /.well-known/security.txt at each target's origin.</p>
-              <label class="checkbox-label"><input id="page-analysis" type="checkbox" checked aria-describedby="page-analysis-help"><span>Analyze page content (no extra request)</span></label>
-              <p id="page-analysis-help" class="field-help">Reads up to 512 KiB of the response already received to identify technologies and third-party origins. The body is not kept.</p>
-              <label class="checkbox-label"><input id="intel" type="checkbox" aria-describedby="intel-help" disabled><span>Apply threat intel</span></label>
-              <p id="intel-help" class="field-help">No intel files loaded. Start inspectyn-web with --kev, --epss or --intel.</p>
-              <div class="field-pair"><div><label for="timeout">Phase timeout (ms)</label><input id="timeout" type="number" min="1000" max="30000" step="1" value="10000" required inputmode="numeric"></div><div><label for="concurrency">Concurrent targets</label><input id="concurrency" type="number" min="1" max="16" step="1" value="4" required inputmode="numeric"></div></div>
-              <label for="fail-on">Severity gate</label><select id="fail-on"><option value="info">Info and above</option><option value="low">Low and above</option><option value="medium">Medium and above</option><option value="high" selected>High and above</option><option value="critical">Critical only</option><option value="none">No severity gate</option></select>
-              <p class="field-help">Incomplete checks still return exit code 2 when the gate is disabled.</p>
-            </div></details>
-            <div id="form-error" class="notice error-notice" tabindex="-1" role="alert" hidden></div>
-            <button id="start-run" class="button primary" type="submit" disabled>Run HTTPS checks</button>
-            <p id="active-notice" class="active-notice" hidden>A run is already in progress. <button id="view-active" class="text-button" type="button">View active run</button></p>
-          </form>
-        </section>
-        <section class="history-panel" aria-labelledby="history-heading"><div class="panel-heading"><h2 id="history-heading">Recent runs</h2><span id="history-count" class="quiet"></span></div><p id="history-empty" class="field-help">No runs in this session.</p><ol id="history-list" class="history-list"></ol><p id="history-note" class="history-note">The latest 10 runs stay in server memory. Download reports before stopping Inspectyn.</p></section>
-      </aside>
-      <section class="panel output-panel" aria-labelledby="output-heading">
-        <div class="output-topline"><h2 id="output-heading">Results</h2><span id="output-label" class="quiet">No run selected</span></div>
-        <div id="empty-output" class="empty-output"><h3>No results yet</h3><p>Enter your targets and run a check to view findings and records.</p></div>
-        <div id="job-output" hidden>
-          <div class="job-heading"><div><div class="job-title-row"><h3 id="job-title"></h3><span id="job-state" class="status-badge"></span></div><p id="job-meta" class="field-help"></p></div><button id="cancel-run" type="button" class="button danger" hidden>Cancel run</button></div>
-          <div id="running-state" class="running-state" hidden><progress aria-label="Run in progress"></progress><p id="running-copy">Checks are running. Results will appear when the run finishes.</p></div>
-          <p id="job-error" class="notice error-notice" hidden></p>
-          <div id="report-output" hidden>
-            <div class="report-toolbar"><p id="report-summary"></p><div class="download-controls"><label class="sr-only" for="download-format">Download format</label><select id="download-format"><option value="json">JSON</option><option value="html">HTML</option><option value="markdown">Markdown</option><option value="text">Text</option></select><button id="download-report" type="button" class="button secondary">Download</button></div></div>
-            <p id="download-error" class="notice error-notice" role="alert" hidden></p>
-            <p id="report-coverage" class="coverage-note"></p>
-            <section id="report-errors" class="report-errors" aria-labelledby="errors-heading" hidden><h4 id="errors-heading">Checks not completed</h4><ul id="errors-list"></ul></section>
-            <div class="result-tabs" role="tablist" aria-label="Report views"><button id="findings-tab" type="button" role="tab" aria-selected="true" aria-controls="findings-view" tabindex="0">Findings</button><button id="threat-tab" type="button" role="tab" aria-selected="false" aria-controls="threat-view" tabindex="-1">Threat context</button><button id="surface-tab" type="button" role="tab" aria-selected="false" aria-controls="surface-view" tabindex="-1">Surface map</button><button id="observations-tab" type="button" role="tab" aria-selected="false" aria-controls="observations-view" tabindex="-1">Observations</button></div>
-            <div id="findings-view" class="result-view" role="tabpanel" aria-labelledby="findings-tab" tabindex="0"><div id="findings-list"></div><button id="show-more" type="button" class="button secondary" hidden>Show more findings</button></div>
-            <div id="threat-view" class="result-view" role="tabpanel" aria-labelledby="threat-tab" tabindex="0" hidden><div id="threat-list"></div></div>
-            <div id="surface-view" class="result-view" role="tabpanel" aria-labelledby="surface-tab" tabindex="0" hidden>
-              <div id="surface-summary" class="surface-summary"></div>
-              <ul id="surface-highlights" class="surface-highlights"></ul>
-              <fieldset id="surface-filters" class="surface-filters"><legend class="sr-only">Show node types</legend></fieldset>
-              <div class="surface-layout"><div id="surface-canvas" class="surface-canvas"></div><aside id="surface-detail" class="surface-detail" aria-live="polite"><p class="field-help">Select a node to see its evidence and connections.</p></aside></div>
-              <p class="field-help surface-note">Names from certificates, DNS answers, redirects and page references are recorded as related assets. Inspectyn does not scan them.</p>
+  <div id="connection-error" class="banner error" role="alert" hidden><p id="connection-message"></p><button id="reconnect" class="button ghost small" type="button">Reconnect</button></div>
+
+  <div class="shell">
+    <nav class="rail" aria-labelledby="history-heading">
+      <div class="rail-heading"><h2 id="history-heading" class="label">Runs</h2><span id="history-count" class="count-badge"></span></div>
+      <p id="history-empty" class="muted small">No runs yet in this session.</p>
+      <ol id="history-list" class="history-list"></ol>
+      <p id="history-note" class="muted small history-note">The latest 10 runs stay in memory until Inspectyn stops. Download reports you want to keep.</p>
+    </nav>
+
+    <main id="main" class="workspace" tabindex="-1">
+      <section id="composer" class="panel composer" aria-labelledby="composer-heading">
+        <div class="panel-head">
+          <h2 id="composer-heading" class="label">New run</h2>
+          <button id="collapse-composer" class="button ghost small" type="button" hidden>Close</button>
+        </div>
+        <form id="run-form" novalidate>
+          <div class="composer-grid">
+            <div class="composer-targets">
+              <fieldset class="segmented" aria-describedby="mode-help">
+                <legend class="sr-only">Check type</legend>
+                <label><input type="radio" name="kind" value="scan" checked><span>HTTPS scan</span></label>
+                <label><input type="radio" name="kind" value="recon"><span>DNS recon</span></label>
+              </fieldset>
+              <p id="mode-help" class="muted small"></p>
+              <div class="field-label"><label for="targets">Targets</label><span id="target-count" class="mono small muted">0 / 20</span></div>
+              <textarea id="targets" name="targets" rows="5" required spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="target-help target-error"></textarea>
+              <p id="target-help" class="muted small"></p>
+              <p id="target-error" class="field-error" hidden></p>
             </div>
-            <div id="observations-view" class="result-view" role="tabpanel" aria-labelledby="observations-tab" tabindex="0" hidden><div id="observations-list"></div></div>
+            <div class="composer-options">
+              <h3 class="label">Checks</h3>
+              <label class="switch"><input id="dns" type="checkbox" checked><span class="switch-track" aria-hidden="true"></span><span class="switch-text"><strong>Mail policy</strong><span>SPF, DMARC and MX for each hostname</span></span></label>
+              <label class="switch"><input id="dns-details" type="checkbox" checked><span class="switch-track" aria-hidden="true"></span><span class="switch-text"><strong>DNS details</strong><span>Nameservers and canonical name; needed for dangling DNS</span></span></label>
+              <label class="switch" data-scan-only><input id="page-analysis" type="checkbox" checked><span class="switch-track" aria-hidden="true"></span><span class="switch-text"><strong>Page analysis</strong><span>Reads the response already received; no extra request</span></span></label>
+              <label class="switch" data-scan-only><input id="security-txt" type="checkbox"><span class="switch-track" aria-hidden="true"></span><span class="switch-text"><strong>security.txt</strong><span>One extra request per origin</span></span></label>
+              <label class="switch"><input id="intel" type="checkbox" disabled><span class="switch-track" aria-hidden="true"></span><span class="switch-text"><strong>Threat intel</strong><span id="intel-help">Start inspectyn-web with --kev, --epss or --intel to enable</span></span></label>
+              <details id="advanced" class="advanced">
+                <summary>Limits and exit code gate</summary>
+                <div class="advanced-grid">
+                  <div><label for="timeout">Phase timeout (ms)</label><input id="timeout" type="number" min="1000" max="30000" step="1" value="10000" required inputmode="numeric"></div>
+                  <div><label for="concurrency">Targets at once</label><input id="concurrency" type="number" min="1" max="16" step="1" value="4" required inputmode="numeric"></div>
+                  <div class="span-2"><label for="fail-on">Exit code gate</label><select id="fail-on"><option value="info">Info and above</option><option value="low">Low and above</option><option value="medium">Medium and above</option><option value="high" selected>High and above</option><option value="critical">Critical only</option><option value="none">No severity gate</option></select></div>
+                </div>
+              </details>
+            </div>
           </div>
+          <div id="form-error" class="banner error" tabindex="-1" role="alert" hidden></div>
+          <div class="composer-actions">
+            <p id="active-notice" class="muted small" hidden>A run is in progress. <button id="view-active" class="button link" type="button">View it</button></p>
+            <button id="start-run" class="button primary large" type="submit" disabled>Run HTTPS scan</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="empty-output" class="empty-state">
+        <p class="label accent">Exposure, exploitation, connections</p>
+        <h2>See what you expose, what's being exploited, and how it all connects</h2>
+        <p>Add the HTTPS URLs you're authorized to assess and run a scan. You'll get a verdict, the findings to act on, matches against your threat intel, and a map of your attack surface.</p>
+      </section>
+
+      <section id="job-output" class="result" aria-labelledby="job-title" hidden>
+        <div class="hero">
+          <div class="hero-main">
+            <p id="job-title" class="label accent"></p>
+            <div id="running-state" class="running" hidden><span class="pulse" aria-hidden="true"></span><p id="running-copy"></p></div>
+            <section id="verdict" class="verdict" aria-labelledby="verdict-text" hidden>
+              <h2 id="verdict-text" class="verdict-text"></h2>
+              <p id="verdict-context" class="verdict-context"></p>
+              <div id="spectrum" class="spectrum" role="img"></div>
+              <ul id="spectrum-legend" class="spectrum-legend"></ul>
+            </section>
+          </div>
+          <aside class="hero-side" aria-label="Run details">
+            <span id="job-state" class="state-chip"></span>
+            <p id="job-meta" class="muted small"></p>
+            <div id="download-controls" class="download" hidden>
+              <label class="sr-only" for="download-format">Report format</label>
+              <select id="download-format"><option value="html">HTML report</option><option value="json">JSON</option><option value="markdown">Markdown</option><option value="text">Text</option></select>
+              <button id="download-report" type="button" class="button primary">Download</button>
+            </div>
+            <button id="cancel-run" type="button" class="button danger" hidden>Cancel run</button>
+          </aside>
+        </div>
+        <p id="job-error" class="banner error" hidden></p>
+        <p id="download-error" class="banner error" role="alert" hidden></p>
+
+        <div id="report-output" hidden>
+          <div class="overview">
+            <section class="attention" aria-labelledby="attention-heading">
+              <div class="section-head"><h3 id="attention-heading" class="label">Needs attention</h3><span id="attention-count" class="count-badge"></span></div>
+              <ol id="attention-list" class="attention-grid"></ol>
+            </section>
+            <section class="panel preview" aria-labelledby="preview-heading">
+              <div class="panel-head"><h3 id="preview-heading" class="label">Surface</h3><button id="open-map" class="button ghost small" type="button">Open map</button></div>
+              <div id="preview-map" class="preview-map dotted"></div>
+              <dl id="preview-stats" class="preview-stats"></dl>
+            </section>
+          </div>
+
+          <section id="report-errors" class="banner warning" aria-labelledby="errors-heading" hidden><h3 id="errors-heading">Checks that didn't finish</h3><ul id="errors-list"></ul></section>
+
+          <div class="tabs" role="tablist" aria-label="Report views">
+            <button id="findings-tab" type="button" role="tab" aria-selected="true" aria-controls="findings-view" tabindex="0">Findings</button>
+            <button id="threat-tab" type="button" role="tab" aria-selected="false" aria-controls="threat-view" tabindex="-1">Threat context</button>
+            <button id="surface-tab" type="button" role="tab" aria-selected="false" aria-controls="surface-view" tabindex="-1">Surface map</button>
+            <button id="technologies-tab" type="button" role="tab" aria-selected="false" aria-controls="technologies-view" tabindex="-1">Technologies</button>
+            <button id="observations-tab" type="button" role="tab" aria-selected="false" aria-controls="observations-view" tabindex="-1">Evidence</button>
+          </div>
+
+          <div id="findings-view" class="tab-view" role="tabpanel" aria-labelledby="findings-tab" tabindex="0">
+            <div class="filters">
+              <div id="severity-filters" class="severity-filters" role="group" aria-label="Filter by severity"></div>
+              <label class="sr-only" for="target-filter">Filter by target</label>
+              <select id="target-filter"><option value="">All targets</option></select>
+              <label class="sr-only" for="finding-search">Search findings</label>
+              <input id="finding-search" type="search" placeholder="Search findings" autocomplete="off">
+            </div>
+            <div id="findings-list" class="card-stack"></div>
+            <button id="show-more" type="button" class="button ghost" hidden>Show more findings</button>
+          </div>
+          <div id="threat-view" class="tab-view" role="tabpanel" aria-labelledby="threat-tab" tabindex="0" hidden><div id="threat-list"></div></div>
+          <div id="surface-view" class="tab-view" role="tabpanel" aria-labelledby="surface-tab" tabindex="0" hidden>
+            <ul id="surface-highlights" class="highlights"></ul>
+            <div class="map-toolbar">
+              <fieldset id="surface-filters" class="type-filters"><legend class="sr-only">Show node types</legend></fieldset>
+              <div class="zoom" role="group" aria-label="Map zoom"><button id="zoom-out" class="button ghost icon" type="button" aria-label="Zoom out">−</button><button id="zoom-fit" class="button ghost small" type="button">Fit</button><button id="zoom-in" class="button ghost icon" type="button" aria-label="Zoom in">+</button></div>
+            </div>
+            <div class="map-layout">
+              <div id="surface-canvas" class="map-canvas dotted"></div>
+              <aside id="surface-detail" class="panel map-drawer" aria-live="polite"></aside>
+            </div>
+            <p class="muted small">Names from certificates, DNS answers, redirects and page references are recorded as related assets. Inspectyn doesn't scan them.</p>
+          </div>
+          <div id="technologies-view" class="tab-view" role="tabpanel" aria-labelledby="technologies-tab" tabindex="0" hidden><div id="technologies-list"></div></div>
+          <div id="observations-view" class="tab-view" role="tabpanel" aria-labelledby="observations-tab" tabindex="0" hidden><div id="observations-list" class="card-stack"></div></div>
         </div>
       </section>
-    </div>
-  </main>
+    </main>
+  </div>
   <p id="announcements" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
-  <noscript><p class="notice">Enable JavaScript to use this console. The Inspectyn CLI remains available in your terminal.</p></noscript>
+  <noscript><p class="banner">Enable JavaScript to use this console. The Inspectyn CLI still works in your terminal.</p></noscript>
 </body>
 </html>

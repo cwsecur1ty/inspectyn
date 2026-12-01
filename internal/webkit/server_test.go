@@ -355,3 +355,24 @@ func TestStartAcceptsPageAndIntelOptions(t *testing.T) {
 		t.Fatalf("recon noBody should be cleared: %+v %v", request, err)
 	}
 }
+
+func TestServerServesBundledFonts(t *testing.T) {
+	server := testServer(t, runnerFunc(func(context.Context, Request) (Result, error) { return Result{}, nil }))
+	for _, path := range []string{"/fonts/geist.woff2", "/fonts/geist-mono.woff2"} {
+		response := perform(server, "GET", path, "")
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "font/woff2" || response.Body.Len() < 10000 {
+			t.Fatalf("%s: %d %q %d bytes", path, response.Code, response.Header().Get("Content-Type"), response.Body.Len())
+		}
+		if !strings.Contains(response.Header().Get("Content-Security-Policy"), "font-src 'self'") {
+			t.Fatalf("%s: CSP lacks font-src", path)
+		}
+		if response := perform(server, "POST", path, "{}"); response.Code != http.StatusMethodNotAllowed && response.Code != http.StatusForbidden && response.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("%s accepted POST: %d", path, response.Code)
+		}
+	}
+	for _, path := range []string{"/fonts/", "/fonts/LICENSE-Geist.txt", "/fonts/geist.ttf"} {
+		if response := perform(server, "GET", path, ""); response.Code == http.StatusOK {
+			t.Fatalf("%s should not be served", path)
+		}
+	}
+}
