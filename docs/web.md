@@ -56,12 +56,21 @@ The local browser interface does not permit scanning private or internal endpoin
 
 One job can run at a time. Cancel interrupts the active CLI process. The interface retains the ten most recent jobs in memory; older jobs are evicted, and restarting the server clears the history. Incomplete or cancelled jobs must not be treated as passing assessments.
 
-Results have four views:
+Each finished run opens on an overview:
 
-- **Findings**: every finding with its evidence, state and remediation.
-- **Threat context**: intel sources with snapshot dates and hashes, candidates ordered by assessment (version in range first), KEV, ransomware, EPSS and actor context, and the technologies observed for each target.
-- **Surface map**: an interactive graph of hosts, addresses, aliases, certificates, related names, providers, technologies and third-party origins. Filter node types, then select a node to see its attributes and connections. Related assets are recorded, not scanned.
-- **Observations**: the raw evidence per target, including page analysis, redirects and technologies.
+- **Verdict**: one sentence stating the most serious result (an exposed product in a known-exploited version range, a dangling-DNS candidate, an unconfirmed exploited product, high-severity findings, or nothing flagged), with a severity bar and counts.
+- **Needs attention**: up to six items to act on first. Selecting one opens its finding.
+- **Surface preview**: providers, hosts and the software they run. Selecting it opens the full map.
+
+Detail views sit below the overview:
+
+- **Findings**: every finding, grouped by severity, with severity, target and text filters.
+- **Threat context**: intel sources with snapshot dates and hashes, and candidates ordered by assessment, with KEV, ransomware, EPSS and actor context.
+- **Surface map**: hosts, addresses, aliases, certificates, related names, providers, technologies and third-party origins. Filter node types, zoom, and select a node to see its attributes, connections and, for hosts, its findings. Long certificate name lists are grouped until expanded. Related assets are recorded, not scanned.
+- **Technologies**: identified products per target, with confidence and evidence.
+- **Evidence**: the raw observations per target, including TLS, headers, cookies, redirects, page analysis, DNS and security.txt.
+
+The console bundles the Geist and Geist Mono fonts (SIL Open Font License 1.1, see `internal/webkit/assets/fonts/LICENSE-Geist.txt`) so it looks the same offline; it loads nothing from other sites. It follows the system light or dark setting. The header button switches between system, light and dark, and the browser remembers the choice. DNS details is on by default in the console because dangling-DNS candidates need it. Threat intel applies to HTTPS scans only.
 
 Completed report data can be viewed or downloaded as JSON, HTML, Markdown, or text. Downloads preserve the observation metadata without making another request to the targets. A severity-gate result of `1` or `2` can still include a useful report; see [exit codes](../README.md#exit-codes). Review findings and errors alongside the exit code.
 

@@ -96,7 +96,7 @@ func (server *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || net.ParseIP(remote) == nil || !net.ParseIP(remote).IsLoopback() || r.Host != server.host {
 		problem(w, http.StatusForbidden, "Use the local URL printed by inspectyn-web.")
@@ -146,6 +146,23 @@ func (server *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	case path == "/fonts/geist.woff2" || path == "/fonts/geist-mono.woff2":
+		// Geist (SIL Open Font License 1.1) is bundled so the console looks the
+		// same offline; see assets/fonts/LICENSE-Geist.txt.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			methodNotAllowed(w, "GET, HEAD")
+			return
+		}
+		data, err := assets.ReadFile("assets" + path)
+		if err != nil {
+			problem(w, http.StatusInternalServerError, "Interface asset is unavailable.")
+			return
+		}
+		w.Header().Set("Content-Type", "font/woff2")
+		w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(data)
 		}
