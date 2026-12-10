@@ -6,7 +6,7 @@ The web interface and expanded observations are part of the unreleased `0.3.0-de
 
 ## Build and run
 
-From the repository root, with Go **1.24 or later**:
+From the repository root, with Go **1.26 or later**:
 
 ```sh
 go build -o inspectyn ./cmd/inspectyn

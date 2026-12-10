@@ -57,6 +57,13 @@ var providerCategories = map[string]string{
 	"dns": "dns-by", "email-provider": "mail-by", "certificate-authority": "certificate-by",
 }
 
+// ProviderRelation names the link from a host to a provider in this category.
+// ok is false when the category is software the host runs.
+func ProviderRelation(category string) (relation string, ok bool) {
+	relation, ok = providerCategories[category]
+	return relation, ok
+}
+
 type surfaceBuilder struct {
 	surface *Surface
 	nodes   map[string]*SurfaceNode

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -31,6 +32,7 @@ Usage:
   inspectyn init [--target https://example.com] [--out inspectyn.json]
   inspectyn intel update [--dir DIR]
   inspectyn scan --target https://example.com --intel-dir DIR
+  inspectyn inventory import report.json [more.json] [--db FILE]
 
 Options:
   --target, -u     One HTTPS URL; recon also accepts a hostname
@@ -53,6 +55,8 @@ Options:
   --fail-on       info, low, medium, high, critical or none (default high)
   --help, -h      Show help
   --version, -v   Show version
+  --db            inventory only: database file (default: inspectyn/inspectyn.db
+                  in the user data directory)
   --dir           intel update only: cache directory (default: the user cache
                   directory, under inspectyn/intel)
 
@@ -63,6 +67,8 @@ not followed. Intel files are read locally; nothing is downloaded.
 recon: DNS records for exact names; no endpoint requests or enumeration.
 intel update: downloads CISA KEV and FIRST EPSS over HTTPS into a local cache.
 It sends nothing about your targets. No other command downloads intelligence.
+inventory import: records saved scan and recon JSON reports in a local database.
+Hosts in them become candidates; nothing is contacted or approved.
 Exit codes: 0 below threshold, 1 threshold reached, 2 error or incomplete.
 Offline evidence review and saved reports: inspectyn-js review / report.
 `
@@ -141,6 +147,9 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 	command := args[0]
 	if command == "intel" {
 		return runIntel(ctx, args[1:], stdout, stderr, intelupdate.New("Inspectyn/"+inspect.Version))
+	}
+	if command == "inventory" {
+		return runInventory(ctx, args[1:], stdout, stderr, time.Now())
 	}
 	if command != "init" && command != "scan" && command != "recon" {
 		return errOut(errors.New("unknown command; use inspectyn --help"))

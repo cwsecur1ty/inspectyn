@@ -1,5 +1,10 @@
 package inspect
 
+import (
+	"encoding/json"
+	"errors"
+)
+
 const Version = "0.3.0-dev"
 
 type Tool struct {
@@ -41,9 +46,35 @@ type DNSObservation struct {
 
 type HTTPObservation struct {
 	Status   int                  `json:"status"`
-	Headers  map[string][]string  `json:"headers"`
+	Headers  HeaderValues         `json:"headers"`
 	Cookies  *CookieObservation   `json:"cookies,omitempty"`
 	Redirect *RedirectObservation `json:"redirect,omitempty"`
+}
+
+// HeaderValues holds the retained response headers by lowercase name.
+type HeaderValues map[string][]string
+
+// UnmarshalJSON also accepts a lone string, which is how inspectyn-js writes a
+// header that was sent once.
+func (h *HeaderValues) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	values := make(HeaderValues, len(raw))
+	for name, item := range raw {
+		var one string
+		var many []string
+		if json.Unmarshal(item, &many) == nil {
+			values[name] = many
+		} else if json.Unmarshal(item, &one) == nil {
+			values[name] = []string{one}
+		} else {
+			return errors.New("header values must be strings")
+		}
+	}
+	*h = values
+	return nil
 }
 
 // RedirectObservation records where a redirect response points. Only the

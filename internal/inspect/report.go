@@ -74,6 +74,22 @@ func validateNativeReport(report Report) error {
 	return nil
 }
 
+// ParseReport reads a saved JSON report from this or an earlier version, or
+// from inspectyn-js.
+func ParseReport(data []byte) (Report, error) {
+	var report Report
+	if len(data) > maxReportBytes {
+		return Report{}, fmt.Errorf("invalid Inspectyn report: larger than 10 MiB")
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		return Report{}, fmt.Errorf("invalid Inspectyn report: not the expected JSON")
+	}
+	return report, validateNativeReport(report)
+}
+
+// ReportIncomplete reports whether errors or evidence gaps remain.
+func ReportIncomplete(report Report) bool { return reportIncomplete(report) }
+
 func reportIncomplete(report Report) bool {
 	if !report.Complete || len(report.Errors) > 0 {
 		return true

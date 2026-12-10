@@ -13,3 +13,4 @@ inspectyn.json
 !.env.example
 .DS_Store
 coverage/
+*.db

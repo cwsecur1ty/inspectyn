@@ -41,6 +41,10 @@ func DefaultConfig() Config {
 var hostnameLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 var numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]+)$`)
 
+// ValidHostname reports whether host is a lowercase, fully qualified ASCII DNS
+// name that a target may use.
+func ValidHostname(host string) bool { return validHostname(host) }
+
 func validHostname(host string) bool {
 	if len(host) > 253 || !strings.Contains(host, ".") || strings.HasSuffix(host, ".") {
 		return false
