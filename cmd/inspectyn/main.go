@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/cwsecur1ty/inspectyn/internal/inspect"
+	"github.com/cwsecur1ty/inspectyn/internal/intel"
+	"github.com/cwsecur1ty/inspectyn/internal/intelupdate"
 )
 
 const help = `Inspectyn - external exposure checks with threat context
@@ -27,6 +29,8 @@ Usage:
   inspectyn scan --list targets.txt --concurrency 4 --format json
   inspectyn scan --config inspectyn.json --out report.json --format json
   inspectyn init [--target https://example.com] [--out inspectyn.json]
+  inspectyn intel update [--dir DIR]
+  inspectyn scan --target https://example.com --intel-dir DIR
 
 Options:
   --target, -u     One HTTPS URL; recon also accepts a hostname
@@ -41,18 +45,24 @@ Options:
   --kev           Local CISA KEV catalogue JSON for threat context
   --epss          Local FIRST EPSS CSV for threat context
   --intel         Local exploited-tech.v1 feed JSON for threat context
+  --intel-dir     Directory kept by intel update; loads KEV, EPSS and any
+                  exploited-tech.json in it. --kev, --epss, --intel override
   --intel-max-age Days before a supplied intel snapshot is flagged stale (default 14)
   --format        text, json, markdown or html (default text)
   --out           Write a new file instead of stdout
   --fail-on       info, low, medium, high, critical or none (default high)
   --help, -h      Show help
   --version, -v   Show version
+  --dir           intel update only: cache directory (default: the user cache
+                  directory, under inspectyn/intel)
 
 scan: one HTTPS request per public endpoint, plus optional security.txt.
 TLS, cookies, technologies and page references come from that response;
 the body is read up to 512 KiB and never retained. Redirects are recorded,
 not followed. Intel files are read locally; nothing is downloaded.
 recon: DNS records for exact names; no endpoint requests or enumeration.
+intel update: downloads CISA KEV and FIRST EPSS over HTTPS into a local cache.
+It sends nothing about your targets. No other command downloads intelligence.
 Exit codes: 0 below threshold, 1 threshold reached, 2 error or incomplete.
 Offline evidence review and saved reports: inspectyn-js review / report.
 `
@@ -129,12 +139,15 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 0
 	}
 	command := args[0]
+	if command == "intel" {
+		return runIntel(ctx, args[1:], stdout, stderr, intelupdate.New("Inspectyn/"+inspect.Version))
+	}
 	if command != "init" && command != "scan" && command != "recon" {
 		return errOut(errors.New("unknown command; use inspectyn --help"))
 	}
 	options := flag.NewFlagSet(command, flag.ContinueOnError)
 	options.SetOutput(io.Discard)
-	var target, listPath, configPath, format, outPath, failOn, kevPath, epssPath, feedPath string
+	var target, listPath, configPath, format, outPath, failOn, kevPath, epssPath, feedPath, intelDir string
 	var concurrency, timeoutMS, intelMaxAge int
 	var noDNS, dnsDetails, securityTXT, noBody, showHelp bool
 	options.StringVar(&target, "target", "", "target")
@@ -157,28 +170,12 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 		options.StringVar(&kevPath, "kev", "", "KEV catalogue")
 		options.StringVar(&epssPath, "epss", "", "EPSS scores")
 		options.StringVar(&feedPath, "intel", "", "exploited-tech.v1 feed")
+		options.StringVar(&intelDir, "intel-dir", "", "intel cache directory")
 		options.IntVar(&intelMaxAge, "intel-max-age", 0, "stale intel threshold in days")
 	}
-	// Duplicate aliases can silently replace the intended target with flag.Parse.
-	seen := map[string]bool{}
-	for _, arg := range args[1:] {
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name := strings.SplitN(strings.TrimLeft(arg, "-"), "=", 2)[0]
-		if name == "u" {
-			name = "target"
-		}
-		if name == "l" {
-			name = "list"
-		}
-		if name == "h" {
-			name = "help"
-		}
-		if seen[name] {
-			return errOut(fmt.Errorf("--%s may only be supplied once", name))
-		}
-		seen[name] = true
+	seen, err := suppliedFlags(args[1:])
+	if err != nil {
+		return errOut(err)
 	}
 	if err := options.Parse(args[1:]); err != nil {
 		return errOut(err)
@@ -280,9 +277,19 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 	if seen["no-body"] {
 		config.NoBody = noBody
 	}
-	if kevPath != "" || epssPath != "" || feedPath != "" || seen["intel-max-age"] {
+	if kevPath != "" || epssPath != "" || feedPath != "" || seen["intel-dir"] || seen["intel-max-age"] {
 		if config.Intel == nil {
 			config.Intel = &inspect.IntelConfig{}
+		}
+		if seen["intel-dir"] {
+			cached, err := intel.CachePaths(intelDir)
+			if err != nil {
+				return errOut(err)
+			}
+			config.Intel.KEV, config.Intel.EPSS = cached.KEV, cached.EPSS
+			if cached.Feed != "" {
+				config.Intel.Feed = cached.Feed
+			}
 		}
 		if kevPath != "" {
 			config.Intel.KEV = kevPath
@@ -328,6 +335,27 @@ func runWithCollector(ctx context.Context, args []string, stdout, stderr io.Writ
 		return errOut(err)
 	}
 	return code
+}
+
+// suppliedFlags lists the flags given. It rejects repeats, because flag.Parse
+// would let a second alias silently replace the intended value.
+func suppliedFlags(args []string) (map[string]bool, error) {
+	aliases := map[string]string{"u": "target", "l": "list", "h": "help"}
+	seen := map[string]bool{}
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name := strings.SplitN(strings.TrimLeft(arg, "-"), "=", 2)[0]
+		if full, ok := aliases[name]; ok {
+			name = full
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("--%s may only be supplied once", name)
+		}
+		seen[name] = true
+	}
+	return seen, nil
 }
 
 func oneOf(value string, allowed ...string) bool {

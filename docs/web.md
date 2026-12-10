@@ -22,10 +22,16 @@ go build -o inspectyn-web.exe ./cmd/inspectyn-web
 ./inspectyn-web.exe --cli ./inspectyn.exe --port 8788
 ```
 
-To offer threat context to runs, pass local intelligence files when starting the server. They are validated at startup, listed in the run options, and re-read by the CLI for each run. Nothing is downloaded.
+To offer threat context to runs, pass local intelligence files when starting the server. They are validated at startup, listed in the run options, and re-read by the CLI for each run. The web interface downloads nothing.
 
 ```sh
 ./inspectyn-web --cli ./inspectyn --kev known_exploited_vulnerabilities.json --epss epss_scores.csv --intel exploited-tech.json --intel-max-age 14
+```
+
+Or pass the directory that [`inspectyn intel update`](usage.md#updating-intelligence) keeps. Files named individually override it. Runs pick up a later update without a restart, but the run options keep showing the snapshots loaded at startup.
+
+```sh
+./inspectyn-web --cli ./inspectyn --intel-dir ./intel
 ```
 
 Open the URL printed by the server, normally `http://127.0.0.1:8788/`. Use `--port 0` to choose an available local port and open the printed URL. The listener remains on `127.0.0.1`; there is no option to bind to a public interface. Stop the server with Ctrl+C.

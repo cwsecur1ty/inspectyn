@@ -1,5 +1,6 @@
 // Package intel loads user-supplied threat intelligence snapshots and matches
-// passively observed products against them. It never downloads anything.
+// passively observed products against them. It only reads local files; package
+// intelupdate, which only "inspectyn intel update" uses, does the downloading.
 //
 // Supported inputs:
 //   - CISA Known Exploited Vulnerabilities catalogue (JSON)
@@ -51,6 +52,18 @@ const (
 	stateUnassessed  = "not-assessable"
 	methodCPE        = "cpe"
 	methodVendorName = "vendor-product"
+
+	KindKEV  = "kev"
+	KindEPSS = "epss"
+)
+
+// File names in an intel cache directory. "inspectyn intel update" writes the
+// first two and the manifest; the feed is copied in by hand when there is one.
+const (
+	CacheKEV      = "known_exploited_vulnerabilities.json"
+	CacheEPSS     = "epss_scores.csv"
+	CacheFeed     = "exploited-tech.json"
+	CacheManifest = "manifest.json"
 )
 
 var cveID = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
@@ -64,6 +77,28 @@ type Paths struct {
 }
 
 func (p Paths) Empty() bool { return p.KEV == "" && p.EPSS == "" && p.Feed == "" }
+
+// CachePaths names the files in an intel cache directory. KEV and EPSS must
+// both be there, so a run never quietly uses half of the cache it was given.
+// The exploited-tech feed is optional because nothing downloads it.
+func CachePaths(dir string) (Paths, error) {
+	if dir == "" {
+		return Paths{}, errors.New("the intel cache directory is empty")
+	}
+	paths := Paths{KEV: filepath.Join(dir, CacheKEV), EPSS: filepath.Join(dir, CacheEPSS)}
+	for _, path := range []string{paths.KEV, paths.EPSS} {
+		if _, err := os.Stat(path); err != nil {
+			return Paths{}, fmt.Errorf("the intel cache has no readable %s; run inspectyn intel update first", filepath.Base(path))
+		}
+	}
+	feed := filepath.Join(dir, CacheFeed)
+	if _, err := os.Lstat(feed); err == nil {
+		paths.Feed = feed
+	} else if !os.IsNotExist(err) {
+		return Paths{}, fmt.Errorf("the intel cache has no readable %s", CacheFeed)
+	}
+	return paths, nil
+}
 
 type UpstreamSource struct {
 	ID          string `json:"id"`
@@ -195,9 +230,9 @@ func Load(paths Paths, now time.Time) (*Set, error) {
 	if maxAge < 1 || maxAge > MaxAgeLimit {
 		return nil, fmt.Errorf("intel maxAgeDays must be between 1 and %d", MaxAgeLimit)
 	}
-	set := &Set{MaxAgeDays: maxAge, Sources: []Source{}, kevByCVE: map[string]*kevEntry{}, epss: map[string]epssScore{}}
+	set := newSet(maxAge)
 	if paths.KEV != "" {
-		data, source, err := readSource(paths.KEV, MaxKEVBytes, "kev")
+		data, source, err := readSource(paths.KEV, MaxKEVBytes, KindKEV)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +242,7 @@ func Load(paths Paths, now time.Time) (*Set, error) {
 		set.Sources = append(set.Sources, finishSource(source, now, maxAge))
 	}
 	if paths.EPSS != "" {
-		data, source, err := readSource(paths.EPSS, MaxEPSSBytes, "epss")
+		data, source, err := readSource(paths.EPSS, MaxEPSSBytes, KindEPSS)
 		if err != nil {
 			return nil, err
 		}
@@ -229,6 +264,44 @@ func Load(paths Paths, now time.Time) (*Set, error) {
 	return set, nil
 }
 
+func newSet(maxAge int) *Set {
+	return &Set{MaxAgeDays: maxAge, Sources: []Source{}, kevByCVE: map[string]*kevEntry{}, epss: map[string]epssScore{}}
+}
+
+// Parse checks a KEV or EPSS snapshot held in memory with the same limits and
+// loaders as Load, so a download that passes is one a scan can read.
+func Parse(kind string, data []byte) (Source, error) {
+	set, source := newSet(DefaultMaxAge), Source{Kind: kind}
+	limit, load := MaxKEVBytes, set.loadKEV
+	switch kind {
+	case KindKEV:
+	case KindEPSS:
+		limit, load = MaxEPSSBytes, set.loadEPSS
+	default:
+		return source, fmt.Errorf("unknown intel kind %q", kind)
+	}
+	if len(data) > limit {
+		return source, fmt.Errorf("%s intel file exceeds %d MiB", kind, limit>>20)
+	}
+	text, err := identify(data, &source)
+	if err != nil {
+		return source, err
+	}
+	return source, load(text, &source)
+}
+
+// identify records the hash and size of the file as stored, then returns its
+// text without a byte-order mark.
+func identify(data []byte, source *Source) ([]byte, error) {
+	sum := sha256.Sum256(data)
+	source.SHA256, source.Bytes = hex.EncodeToString(sum[:]), len(data)
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%s intel file must be UTF-8", source.Kind)
+	}
+	return data, nil
+}
+
 func readSource(path string, limit int, kind string) ([]byte, Source, error) {
 	source := Source{Kind: kind, File: filepath.Base(path)}
 	file, err := os.Open(path)
@@ -247,13 +320,8 @@ func readSource(path string, limit int, kind string) ([]byte, Source, error) {
 	if err != nil || len(data) > limit {
 		return nil, source, fmt.Errorf("%s intel file could not be read within its size limit", kind)
 	}
-	sum := sha256.Sum256(data)
-	source.SHA256, source.Bytes = hex.EncodeToString(sum[:]), len(data)
-	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-	if !utf8.Valid(data) {
-		return nil, source, fmt.Errorf("%s intel file must be UTF-8", kind)
-	}
-	return data, source, nil
+	data, err = identify(data, &source)
+	return data, source, err
 }
 
 func finishSource(source Source, now time.Time, maxAge int) Source {

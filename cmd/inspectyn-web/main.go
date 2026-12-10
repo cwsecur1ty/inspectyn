@@ -32,6 +32,8 @@ Options:
   --kev           Local CISA KEV catalogue JSON offered to runs as threat context
   --epss          Local FIRST EPSS CSV offered to runs as threat context
   --intel         Local exploited-tech.v1 feed JSON offered to runs
+  --intel-dir     Directory kept by inspectyn intel update; loads KEV, EPSS and
+                  any exploited-tech.json in it. The flags above override it
   --intel-max-age Days before an intel snapshot is flagged stale (default 14)
   --help          Show help
 
@@ -57,6 +59,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	kevPath := options.String("kev", "", "KEV catalogue")
 	epssPath := options.String("epss", "", "EPSS scores")
 	feedPath := options.String("intel", "", "exploited-tech.v1 feed")
+	intelDir := options.String("intel-dir", "", "intel cache directory")
 	intelMaxAge := options.Int("intel-max-age", 0, "stale intel threshold")
 	showHelp := options.Bool("help", false, "help")
 	options.BoolVar(showHelp, "h", false, "help")
@@ -74,28 +77,16 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *kevPath != "" || *epssPath != "" || *feedPath != "" {
-		config := inspect.IntelConfig{MaxAgeDays: *intelMaxAge}
-		for _, item := range []struct {
-			value  string
-			target *string
-		}{{*kevPath, &config.KEV}, {*epssPath, &config.EPSS}, {*feedPath, &config.Feed}} {
-			if item.value == "" {
-				continue
-			}
-			absolute, err := filepath.Abs(item.value)
-			if err != nil {
-				return errors.New("invalid intel file path")
-			}
-			*item.target = absolute
-		}
+	config, err := intelConfig(*kevPath, *epssPath, *feedPath, *intelDir, *intelMaxAge)
+	if err != nil {
+		return err
+	}
+	if config != nil {
 		set, err := intel.Load(intel.Paths{KEV: config.KEV, EPSS: config.EPSS, Feed: config.Feed, MaxAgeDays: config.MaxAgeDays}, time.Now().UTC())
 		if err != nil {
 			return err
 		}
-		runner.SetIntel(config, set.Sources)
-	} else if *intelMaxAge != 0 {
-		return errors.New("--intel-max-age needs --kev, --epss or --intel")
+		runner.SetIntel(*config, set.Sources)
 	}
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
 	if err != nil {
@@ -142,4 +133,42 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 		return err
 	}
+}
+
+// intelConfig resolves the intel flags to absolute paths, or returns nil when
+// none were given. A file named on its own replaces the one in the directory.
+func intelConfig(kev, epss, feed, dir string, maxAge int) (*inspect.IntelConfig, error) {
+	var paths intel.Paths
+	if dir != "" {
+		cached, err := intel.CachePaths(dir)
+		if err != nil {
+			return nil, err
+		}
+		paths = cached
+	}
+	config := &inspect.IntelConfig{MaxAgeDays: maxAge}
+	for _, item := range []struct {
+		flag, cached string
+		target       *string
+	}{{kev, paths.KEV, &config.KEV}, {epss, paths.EPSS, &config.EPSS}, {feed, paths.Feed, &config.Feed}} {
+		path := item.cached
+		if item.flag != "" {
+			path = item.flag
+		}
+		if path == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, errors.New("invalid intel file path")
+		}
+		*item.target = absolute
+	}
+	if config.KEV == "" && config.EPSS == "" && config.Feed == "" {
+		if maxAge != 0 {
+			return nil, errors.New("--intel-max-age needs --kev, --epss, --intel or --intel-dir")
+		}
+		return nil, nil
+	}
+	return config, nil
 }

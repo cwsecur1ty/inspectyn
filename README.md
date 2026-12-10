@@ -21,7 +21,7 @@ Inspectyn answers three questions about endpoints you are authorized to assess: 
 
 - **Exposure checks**: TLS certificates and connection details, HTTP security headers, cookie attributes, SPF, DMARC, MX, NS and canonical names, and `security.txt`.
 - **Technology identification**: products, frameworks, edge appliances, CDNs, WAFs and hosting providers, identified from headers, cookie names, certificate issuers, page markers and DNS. The response body is read once, up to 512 KiB, and never kept.
-- **Threat context**: matches what was observed against your local CISA KEV, FIRST EPSS and `exploited-tech.v1` files, compares versions with affected ranges where the intel has them, and records each source's hash and age. Nothing is downloaded.
+- **Threat context**: matches what was observed against your local CISA KEV, FIRST EPSS and `exploited-tech.v1` files, compares versions with affected ranges where the intel has them, and records each source's hash and age. Scans read local files only; `inspectyn intel update` downloads KEV and EPSS when you ask for them.
 - **Attack-surface map**: hosts, addresses, aliases, certificates and the other names they cover, providers, technologies, third-party script origins and redirect destinations, as a graph. Related assets are recorded, never scanned.
 - **Dangling-DNS candidates**: hostnames whose canonical name, missing address, certificate mismatch or response suggests an unclaimed provider resource.
 
@@ -78,11 +78,14 @@ inspectyn scan --config inspectyn.json --format html --out scan.html
 
 `scan` checks one response per public HTTPS endpoint on port 443. Certificate details, cookie attributes, technologies and page references are collected from that response; a redirect's destination is recorded but not requested. `recon` queries A, AAAA, SPF, DMARC, and MX records for exact names without connecting to the endpoints. Neither command enumerates hosts, crawls, follows redirects, downloads intelligence, or runs exploits.
 
-Add threat context from local intelligence files:
+Add threat context. `intel update` downloads CISA KEV and FIRST EPSS into a local cache and prints where it is; scans then read that cache:
 
 ```sh
-inspectyn scan -u https://your-domain.com --dns-details --kev known_exploited_vulnerabilities.json --epss epss_scores.csv
+inspectyn intel update --dir ./intel
+inspectyn scan -u https://your-domain.com --dns-details --intel-dir ./intel
 ```
+
+To use files you downloaded yourself, pass `--kev`, `--epss` or `--intel` instead. See [updating intelligence](docs/usage.md#updating-intelligence).
 
 Include additional DNS records and request the origin's `/.well-known/security.txt`:
 
@@ -109,6 +112,7 @@ The `security.txt` option makes one additional HTTPS request per target. Cookie 
 | `--kev` | Local CISA KEV catalogue JSON for threat context |
 | `--epss` | Local FIRST EPSS CSV for threat context |
 | `--intel` | Local `exploited-tech.v1` feed JSON for threat context |
+| `--intel-dir` | Directory kept by `intel update`; loads KEV, EPSS and any `exploited-tech.json` in it |
 | `--intel-max-age` | Days before an intel snapshot is flagged stale, `1–3650`; default `14` |
 | `--format` | `text`, `json`, `markdown`, or `html`; default `text` |
 | `--out` | Write a new file instead of stdout |
@@ -116,7 +120,7 @@ The `security.txt` option makes one additional HTTPS request per target. Cookie 
 | `--help`, `-h` | Show help |
 | `--version`, `-v` | Show version |
 
-Use exactly one of `--target`, `--list`, or `--config` for `scan` and `recon`. `init` accepts `--target` and `--out`. Files written with `--out` are never overwritten.
+Use exactly one of `--target`, `--list`, or `--config` for `scan` and `recon`. `init` accepts `--target` and `--out`; `intel update` accepts `--dir`. Files written with `--out` are never overwritten.
 
 ## Evidence Review
 
@@ -170,10 +174,12 @@ It listens only on `127.0.0.1`, retains recent jobs in memory, and preserves the
 
 - [Configuration, check coverage, and limits](docs/usage.md#configuration)
 - [Page analysis, threat context, surface map and dangling DNS](docs/usage.md#page-analysis-and-technologies)
+- [Updating intelligence](docs/usage.md#updating-intelligence)
 - [Offline reviews](docs/usage.md#offline-reviews)
 - [Docker](docs/usage.md#docker)
 - [Data handling and compatibility](docs/usage.md#data-handling)
 - [Optional local web interface](docs/web.md)
+- [Attack surface management design note](docs/asm.md) (proposed)
 - [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md)
 
 ## License
