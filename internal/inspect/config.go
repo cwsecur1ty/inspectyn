@@ -24,8 +24,9 @@ type Config struct {
 	Concurrency   int          `json:"-"`
 }
 
-// IntelConfig names local threat intelligence files. Inspectyn never
-// downloads intelligence; users supply snapshots they have obtained.
+// IntelConfig names local threat intelligence files. Scans never download
+// intelligence: the files are snapshots the user supplied, or the cache that
+// "inspectyn intel update" keeps.
 type IntelConfig struct {
 	KEV        string `json:"kev,omitempty"`
 	EPSS       string `json:"epss,omitempty"`

@@ -5,7 +5,7 @@ Inspectyn provides two commands:
 - `inspectyn`: native Go executable for `scan`, `recon`, and `init`. No Node.js runtime is required.
 - `inspectyn-js`: optional Node.js command for offline `review` and saved `report` rendering. Requires Node.js 22.13 or later.
 
-The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, `--security-txt`, passive page analysis and technology identification, offline threat context from local KEV, EPSS and exploited-tech files, an attack-surface map, and dangling-DNS review candidates. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
+The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, `--security-txt`, passive page analysis and technology identification, offline threat context from local KEV, EPSS and exploited-tech files, `intel update` to download KEV and EPSS, an attack-surface map, and dangling-DNS review candidates. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
 
 ## Configuration
 
@@ -43,7 +43,7 @@ inspectyn scan --config inspectyn.json --concurrency 4 --format json --out scan.
 
 `--dns-details` and `--security-txt` enable their respective checks. Use `--dns-details=false` or `--security-txt=false` to override an enabled configuration field. DNS details are independent of `--no-dns`. Recon rejects `securityTxt: true`; disable it explicitly when reusing a scan configuration.
 
-`--no-body` disables page analysis. `--kev`, `--epss` and `--intel` add or replace the matching `intel` paths, and `--intel-max-age` sets `maxAgeDays`. Relative intel paths are resolved from the current working directory.
+`--no-body` disables page analysis. `--kev`, `--epss` and `--intel` add or replace the matching `intel` paths, `--intel-dir` sets them from a [cache directory](#updating-intelligence), and `--intel-max-age` sets `maxAgeDays`. Relative intel paths are resolved from the current working directory.
 
 ### Target files
 
@@ -89,7 +89,7 @@ inspectyn scan -u https://your-domain.com --kev known_exploited_vulnerabilities.
 inspectyn scan --config inspectyn.json --intel exploited-tech.json --intel-max-age 7
 ```
 
-Threat context matches observed technologies against intelligence files you supply. Inspectyn never downloads intelligence. Supported inputs:
+Threat context matches observed technologies against local intelligence files. Scans never download them: supply your own, or let [`intel update`](#updating-intelligence) keep a cache. Supported inputs:
 
 | Flag | File |
 | --- | --- |
@@ -118,6 +118,38 @@ Findings are grouped per target and technology:
 | `INSPECTYN_EXPLOITED_TECH_OUTSIDE_RANGE` | info | Observed | Every candidate is `outside-range` |
 
 Threat context never makes a report incomplete. No candidates does not establish that an endpoint is free of exploited vulnerabilities. Example files with fictional entries are in `examples/threat/`.
+
+### Updating intelligence
+
+```sh
+inspectyn intel update
+inspectyn intel update --dir ./intel
+inspectyn scan -u https://your-domain.com --intel-dir ./intel
+```
+
+`intel update` downloads the current CISA KEV catalogue and FIRST EPSS scores into a local cache. It is the only command that downloads intelligence, and it runs only when you run it. Without `--dir`, the cache is `inspectyn/intel` in your user cache directory: `%LocalAppData%` on Windows, `~/Library/Caches` on macOS, and `$XDG_CACHE_HOME` or `~/.cache` on Linux. The command prints the path.
+
+| Source | Downloaded from | Published at | Terms |
+| --- | --- | --- | --- |
+| CISA KEV | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | [CISA KEV catalogue](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | [CC0 1.0](https://www.cisa.gov/sites/default/files/licenses/kev/license.txt) |
+| FIRST EPSS | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` | [EPSS data](https://www.first.org/epss/data) | Published freely to the community; the page names no licence |
+
+Both URLs were checked against those pages on 2026-12-10. Each update sends one request per source, plus the EPSS redirect to that day's file, with an `Inspectyn/<version>` user agent. The requests say nothing about your targets. Standard proxy environment variables apply.
+
+Downloads use verified HTTPS, stop after two minutes, and stay on the official host: a redirect anywhere else is refused. They have the same size limits as the files above. A file replaces the cached copy only after the loader that scans use has accepted it and found at least one entry, and the swap is atomic. If one source fails, its cached copy stays, the other still updates, and the command exits `2`.
+
+The cache holds:
+
+| File | Contents |
+| --- | --- |
+| `known_exploited_vulnerabilities.json` | KEV catalogue, as downloaded |
+| `epss_scores.csv` | EPSS scores, decompressed |
+| `exploited-tech.json` | Optional `exploited-tech.v1` feed. `intel update` doesn't download or change it; copy it here yourself |
+| `manifest.json` | For each download: source URL, time retrieved, SHA-256, size, entry count and snapshot date |
+
+The manifest's SHA-256 and size describe the file in the cache, so they match the source a scan report records. The manifest is a record of downloads; scans don't read it.
+
+`--intel-dir` loads all of these through the usual limits and staleness checks. It needs both KEV and EPSS, and includes the feed when it's there. `--kev`, `--epss` and `--intel` override individual files.
 
 ### Attack-surface map
 
@@ -178,7 +210,7 @@ DNS observations come from the machine's configured resolver. They are not indep
 
 SPF is queried at the exact target hostname; DMARC at `_dmarc.<hostname>`. Parent-domain DMARC inheritance and recursive SPF mechanisms are not evaluated. A missing direct record does not establish the effective mail policy or whether a hostname sends mail.
 
-Header presence does not establish policy strength. HTTP checks describe the returned response, including error pages and redirects. Inspectyn does not crawl, discover hosts, follow redirects or page references, scan other ports, authenticate to applications, connect to private endpoints, download intelligence, or execute exploits.
+Header presence does not establish policy strength. HTTP checks describe the returned response, including error pages and redirects. Inspectyn does not crawl, discover hosts, follow redirects or page references, scan other ports, authenticate to applications, connect to private endpoints, or execute exploits. Only `intel update` downloads intelligence.
 
 ## Offline reviews
 
@@ -286,7 +318,7 @@ On Windows PowerShell 5.1, use `| Out-File -Encoding utf8 report.json` instead o
 
 ## Data handling
 
-Inspectyn has no telemetry or hosted storage. Offline reviews stay on the machine running them. Live scans contact the configured endpoint and DNS resolver. DNS recon contacts the resolver without connecting to the named endpoints.
+Inspectyn has no telemetry or hosted storage. Offline reviews stay on the machine running them. Live scans contact the configured endpoint and DNS resolver. DNS recon contacts the resolver without connecting to the named endpoints. `intel update` contacts `www.cisa.gov` and `epss.empiricalsecurity.com`, and sends nothing about your targets.
 
 Normalized reviews exclude raw request/response bodies, replay commands, complete templates, and URL credentials, paths, and queries. Accepted titles and source labels remain supplied text. Scan and recon reports retain target names, selected headers, DNS observations, certificate metadata, cookie names and attribute flags, security.txt assessment metadata when requested, page analysis metadata (third-party origins, generator, script counts), technology evidence strings (including identifying header values such as `Server`), redirect destination origins, intel file names and hashes, and the surface map. Cookie values, raw Set-Cookie headers, response bodies, security.txt bodies, contact URIs, and the paths and queries of referenced or redirect URLs are not retained. Apply appropriate access controls to reports before sharing them.
 
