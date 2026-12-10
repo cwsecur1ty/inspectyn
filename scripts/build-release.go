@@ -42,6 +42,10 @@ func build(out string) error {
 	if err != nil {
 		return err
 	}
+	notices, err := os.ReadFile("THIRD_PARTY_NOTICES.md")
+	if err != nil {
+		return err
+	}
 	var sums []string
 	for _, platform := range []struct{ os, arch string }{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}, {"windows", "arm64"}} {
 		name := "inspectyn"
@@ -72,7 +76,7 @@ func build(out string) error {
 		if err != nil {
 			return err
 		}
-		files := map[string][]byte{name: data, "LICENSE": license, "README.md": readme}
+		files := map[string][]byte{name: data, "LICENSE": license, "README.md": readme, "THIRD_PARTY_NOTICES.md": notices}
 		archive := fmt.Sprintf("inspectyn_%s_%s_%s", inspect.Version, platform.os, platform.arch)
 		if platform.os == "windows" {
 			archive += ".zip"

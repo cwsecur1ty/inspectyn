@@ -267,6 +267,16 @@ func addressMatches(connection net.Conn, expected netip.Addr) bool {
 	return err == nil && actual.Unmap() == expected.Unmap()
 }
 
+// RetainedHeaders lists the response headers a scan keeps.
+func RetainedHeaders() []string {
+	names := make([]string, 0, len(retainedHeaders))
+	for name := range retainedHeaders {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 var retainedHeaders = map[string]bool{
 	"content-type": true, "strict-transport-security": true, "content-security-policy": true,
 	"content-security-policy-report-only": true, "x-content-type-options": true, "x-frame-options": true,

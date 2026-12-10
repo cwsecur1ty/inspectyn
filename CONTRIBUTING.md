@@ -1,6 +1,6 @@
 # Contributing
 
-Use Go 1.24 or later for the native CLI. The optional JavaScript tools require Node.js 22.13 or later and have no npm dependencies.
+Use Go 1.26 or later for the native CLI. The optional JavaScript tools require Node.js 22.13 or later and have no npm dependencies.
 
 ```sh
 go test ./...
@@ -22,7 +22,7 @@ With `go` on `PATH`, build release archives and SHA-256 checksums for Linux, mac
 go run ./scripts/build-release.go -out release
 ```
 
-The output directory must not already exist. Each archive contains the native executable, README, and license.
+The output directory must not already exist. Each archive contains the native executable, README, license, and third-party notices. After changing a dependency, run `go run ./scripts/notices.go` to update the notices.
 
 Technology fingerprints live in `internal/inspect/fingerprints.json`. Patterns are case-insensitive RE2 expressions with at most one capture group, used as the version. Add `intel` vendor, product and CPE keys only for products that appear in KEV or CVE data, mark `takeover` only for providers with public reports of unclaimed-resource takeovers, and add a test in `fingerprint_test.go` with synthetic headers or markup. Threat intel tests use fictional CVE numbers (`CVE-0000-*`); keep real catalogue snapshots out of fixtures.
 

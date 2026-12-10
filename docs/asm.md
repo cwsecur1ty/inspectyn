@@ -1,19 +1,19 @@
 # Attack surface management: design note
 
-Status: proposed on 2026-12-10. `inspectyn intel update` and `--intel-dir` are built; everything else here is a design for review. The [open questions](#open-questions) need a decision before the inventory is built.
+Status: agreed on 2026-12-10. `inspectyn intel update`, `--intel-dir`, the inventory database and `inspectyn inventory import` are built. Seeds, discovery, the approval queue, sweeps and the change feed are not.
 
 Inspectyn today checks endpoints you list. This note turns it into an attack surface management (ASM) tool: you name what you own, it finds related names from public sources, you approve what may be checked, and it keeps an inventory that it re-checks and reports changes to.
 
 The loop is seed, discover, approve, sweep, review changes.
 
-| Step | Adds |
-| --- | --- |
-| A1 | This note |
-| A2 | `intel update` and `--intel-dir` |
-| A3 | Inventory database and report import |
-| A4 | Seeds, passive discovery and the approval queue, with the safety tests |
-| A5 | Sweeps and the change feed |
-| A6 | Web console rebuild |
+| Step | Adds | Status |
+| --- | --- | --- |
+| A1 | This note | Done |
+| A2 | `intel update` and `--intel-dir` | Done |
+| A3 | Inventory database and report import | Done |
+| A4 | Seeds, passive discovery and the approval queue, with the safety tests | Next |
+| A5 | Sweeps and the change feed | |
+| A6 | Web console rebuild | |
 
 ## Decisions
 
@@ -24,6 +24,17 @@ Made on 2026-12-10:
 - **D3 revised: `inspectyn intel update` downloads CISA KEV and FIRST EPSS** into a local cache with a manifest. Scans still read only local files and never fetch during a run.
 - **Passive-plus still holds.** Sweeps run the existing checks on approved hosts and nothing intrusive.
 - **The web console doesn't change** until a design direction is approved.
+
+Also on 2026-12-10, answering the questions this note first raised:
+
+1. **SQLite driver:** `modernc.org/sqlite`. The minimum Go version rises to 1.26, and CI drops 1.24.
+2. **IDs belong to one database.** Exports carry the natural key, which means the same thing everywhere.
+3. **`scan -u` may check a host that isn't approved.** Naming a target yourself is the approval, as today. The scan writes nothing to the inventory unless you import its report, and importing approves nothing.
+4. **Subdomains that point at someone else's service are auto-approved too,** with a label that says so.
+5. **Removing a seed returns all its hosts to candidate,** including ones approved by hand. The command shows how many and asks first. A sweep in progress stops contacting them at once.
+6. **ASNs are entered by hand.** No approved source reliably links an address to one: standard RDAP [has no such field](https://www.rfc-editor.org/rfc/rfc9083.html#section-5.4), and only ARIN adds one. Team Cymru's [IP-to-ASN lookup](https://www.team-cymru.com/ip-asn-mapping) over DNS could become an opt-in service later. It isn't built, and its terms haven't been checked.
+7. **Task Scheduler or cron runs `inspectyn sweep`,** so there's no background service to secure. A lock keeps two sweeps from overlapping, and the docs will cover both setups.
+8. **Registrable domains come from `golang.org/x/net/publicsuffix`** (BSD-3-Clause). Its data is the [Public Suffix List](https://publicsuffix.org/), which is under MPL 2.0.
 
 ## Objects and links
 
@@ -40,7 +51,7 @@ An object is one thing in the inventory, identified by its type and a natural ke
 | Technology | `TEC-0011` | Fingerprint ID, such as `nginx` | Category |
 | Vulnerability | `VUL-0008` | CVE ID | KEV date, ransomware use, EPSS |
 | Provider | `PRV-0005` | Provider fingerprint ID | Role: CDN, hosting, DNS, mail |
-| Third-party origin | `ORI-0014` | HTTPS origin | Origin only, never a path |
+| Third-party origin | `ORI-0014` | Web origin | Origin only, never a path |
 
 IDs count up per type, pad to four digits, and grow past `9999`. They are never reused, even after an object is gone. They belong to one database: the same host can have a different ID in another. An ID is only a label, so `ASN-0002` is the second ASN recorded, not AS2.
 
@@ -84,9 +95,11 @@ DNS lookups go through your resolver, which may ask the domain's own nameservers
 
 | Rule | Default | Can be changed |
 | --- | --- | --- |
-| `approve-subdomains`: approve hosts under an approved apex domain | On | Yes, globally or per apex |
+| `approve-subdomains`: approve hosts under an approved apex domain, including ones that point at another company's service | On | Yes, globally or per apex |
 | `hold-apex`: hold every new apex domain | On | No |
 | `hold-netblock`: hold every new netblock | On | No |
+
+Importing a report approves nothing, not even through a rule.
 
 Approving a netblock only labels its addresses as yours. Inspectyn doesn't check hosts by address, sweep a range or walk reverse DNS.
 
@@ -108,37 +121,35 @@ One SQLite file, opened through a pure-Go driver so that release builds stay CGO
 
 Tables:
 
-| Table | Holds |
-| --- | --- |
-| `meta` | Schema version |
-| `runs` | Each discover, sweep or import: start, finish, whether it completed, tool version |
-| `objects` | ID, type, natural key, state, first and last seen |
-| `links` | From, to, relation, first and last seen |
-| `properties` | One row per owner, name, value and source, with its confirmation dates and run |
-| `approvals` | Append-only history of approve, ignore and revoke |
-| `rules` | Rule settings |
-| `findings` | Rule ID, host, state (open or closed), the runs that opened and closed it |
-| `changes` | Append-only change feed |
-| `lookups` | Cached crt.sh and RDAP answers with expiry times |
+| Table | Holds | Added in |
+| --- | --- | --- |
+| `runs` | Each discover, sweep or import: start, finish, whether it completed, tool version | A3 |
+| `objects` | ID, type, natural key, state, first and last seen | A3 |
+| `sequences` | The last ID given out for each type, so none is reused | A3 |
+| `links` | From, to, relation, first and last seen | A3 |
+| `properties` | One row per owner, name, value and source, with its confirmation dates and run | A3 |
+| `approvals` | Append-only history of approve, ignore and revoke | A3 |
+| `rules` | Rule settings | A4 |
+| `lookups` | Cached crt.sh and RDAP answers with expiry times | A4 |
+| `findings` | Rule ID, host, state (open or closed), the runs that opened and closed it | A5 |
+| `changes` | Append-only change feed | A5 |
 
-The database uses SQLite's rollback journal, not WAL, so it stays one file between runs. A run takes a lock, so a scheduled sweep can't overlap a manual one. Foreign keys are on. The file is created readable only by its owner, because it's a map of everything you run.
+The file itself records the schema version and that it belongs to Inspectyn. Another program's database, or one from a newer version, is refused and left as it was.
+
+The database uses SQLite's rollback journal, not WAL, so it stays one file between runs. An import is one transaction, so a report that fails leaves nothing behind. Sweeps (A5) also take a lock, so a scheduled one can't overlap a manual one. Foreign keys are on. The file is created readable only by its owner, because it's a map of everything you run; on Windows it gets the permissions of your `%LocalAppData%` folder.
 
 ### Driver
 
-Both candidates built for all six release targets without CGO on 2026-12-10:
+The driver is `modernc.org/sqlite`. Both candidates built for all six release targets without CGO on 2026-12-10:
 
 | | `modernc.org/sqlite` v1.64.0 | `github.com/ncruces/go-sqlite3` v0.39.0 |
 | --- | --- | --- |
 | Licence | BSD-3-Clause | MIT |
 | Added binary size | 4.4–4.9 MB | 6.1–6.6 MB |
-| Third-party modules linked | 8, all BSD or MIT | 4, all BSD, MIT or MIT-0 |
 | SQLite version | 3.54.1 | 3.55.0 |
 | Minimum Go | 1.26 | 1.26 |
 
-**Recommended: `modernc.org/sqlite`**, the smaller binary. Either driver has two consequences:
-
-- The minimum Go version rises from 1.24 to 1.26, including in CI. Go supports only its [two newest major releases](https://go.dev/doc/devel/release#policy), now 1.26 and 1.27.
-- Release archives need a third-party notices file. They ship only Inspectyn's own licence today, and these licences require their notices to travel with the binary.
+Release archives and the container image carry `THIRD_PARTY_NOTICES.md`, because these licences require their notices to travel with the binary.
 
 ## Change feed
 
@@ -158,7 +169,7 @@ CDN addresses rotate constantly. Address changes on hosts behind a known CDN are
 
 | Command | Does | Contacts |
 | --- | --- | --- |
-| `seed add`, `seed list`, `seed remove` | Manages the apex domains and netblocks you own. Adding one approves it | Nothing |
+| `seed add`, `seed list`, `seed remove` | Manages the apex domains and netblocks you own. Adding one approves it; removing one asks first | Nothing |
 | `discover` | Finds candidates | crt.sh, RDAP, DNS |
 | `queue list`, `queue approve`, `queue ignore` | Reviews candidates | Nothing |
 | `rules list`, `rules set` | Shows or changes approval rules | Nothing |
@@ -187,7 +198,7 @@ Names from crt.sh and DNS are untrusted input. Wildcards are dropped, the rest m
 
 ## Safety invariants
 
-Each has a test that fails if it's broken. The first two exist; the rest arrive with the code they protect.
+Each has a test that fails if it's broken. 1, 2, 7 and 12 exist; the rest arrive with the code they protect.
 
 | # | Invariant | Test |
 | --- | --- | --- |
@@ -197,28 +208,15 @@ Each has a test that fails if it's broken. The first two exist; the rest arrive 
 | 4 | Only the sweep can start checks from the inventory | Import check, like invariant 1 |
 | 5 | New apex domains and netblocks are always held | Table test across every source and rule setting |
 | 6 | A public suffix such as `co.uk` or `github.io` can't be a seed, since it would approve strangers' hosts | Table test on `seed add` |
-| 7 | Every approval has who, when and why | The database rejects one without them |
+| 7 | Every approval has who, when and why | `TestEveryApprovalRecordsWhoWhenAndWhy`: the database rejects one without them, any other way into the approved state, and any change to the history |
 | 8 | Discovery contacts only the services listed above | A transport that fails the test on any other host |
 | 9 | Discovery never guesses names | A fake resolver fails the test on any name that no source supplied |
 | 10 | `--offline` contacts no outside service | A transport that fails the test on any request |
 | 11 | A failed lookup never retires an object or closes a finding | Sweeps against a resolver that times out and returns server failures |
-| 12 | Importing a report contacts nothing and approves nothing by itself | Import with a resolver and dialer that fail the test when used |
+| 12 | Importing a report contacts nothing and approves nothing by itself | `TestInventoryImportContactsAndApprovesNothing`: the command runs with a resolver and dialer that fail the test when used. `TestImportCannotReachTheNetwork`: the inventory package may not import networking. `TestImportApprovesNothing`: no state changes, even under an approved domain |
 
-Invariants 3 to 6 and 8 to 10 are the safety tests for discovery (A4). 7 and 12 come with the store (A3), and 11 with sweeps (A5).
+Invariants 3 to 6 and 8 to 10 are the safety tests for discovery (A4). 11 comes with sweeps (A5).
 
 ## What this doesn't do
 
 No DNS brute-forcing, port scanning, crawling, exploitation, login attempts or form submission. It doesn't check hosts by IP address, follow redirects, or connect to private addresses. A clean inventory doesn't establish that you are secure, or that every asset was found.
-
-## Open questions
-
-| # | Question | Recommendation |
-| --- | --- | --- |
-| 1 | Which SQLite driver, and can the minimum Go version rise to 1.26? | `modernc.org/sqlite`, and yes |
-| 2 | Are per-database IDs like `HST-0193` fine, given that they don't carry over to another machine? | Yes. Exports can include the natural key |
-| 3 | May `scan -u` still check a host that isn't approved? | Yes. Naming a target yourself is the approval, as today; the gate covers everything discovered |
-| 4 | Should a subdomain that points at someone else's service, such as a hosted shop, still be auto-approved? | Yes, with a label. A sweep sends only what a visitor's browser would |
-| 5 | What happens to hosts when their seed is removed? | All return to candidate, including ones approved by hand, because ownership was the basis |
-| 6 | Where do ASNs come from? No approved source reliably links an address to one: standard RDAP [has no such field](https://www.rfc-editor.org/rfc/rfc9083.html#section-5.4), and only ARIN adds one | Enter them by hand for now |
-| 7 | What runs scheduled sweeps? | Task Scheduler or cron running `inspectyn sweep`, so there's no background service to secure |
-| 8 | Is `golang.org/x/net/publicsuffix` (BSD-3-Clause) acceptable as a dependency? Invariant 6 needs it | Yes |

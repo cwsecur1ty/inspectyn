@@ -2,10 +2,10 @@
 
 Inspectyn provides two commands:
 
-- `inspectyn`: native Go executable for `scan`, `recon`, and `init`. No Node.js runtime is required.
+- `inspectyn`: native Go executable for `scan`, `recon`, `init`, `intel update`, and `inventory import`. No Node.js runtime is required.
 - `inspectyn-js`: optional Node.js command for offline `review` and saved `report` rendering. Requires Node.js 22.13 or later.
 
-The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, `--security-txt`, passive page analysis and technology identification, offline threat context from local KEV, EPSS and exploited-tech files, `intel update` to download KEV and EPSS, an attack-surface map, and dangling-DNS review candidates. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
+The native 0.3.0 development version adds TLS connection details, cookie attribute checks, `--dns-details`, `--security-txt`, passive page analysis and technology identification, offline threat context from local KEV, EPSS and exploited-tech files, `intel update` to download KEV and EPSS, a local inventory, an attack-surface map, and dangling-DNS review candidates. Build from this source tree to use them; the published v0.2.0 release does not include these additions.
 
 ## Configuration
 
@@ -212,6 +212,30 @@ SPF is queried at the exact target hostname; DMARC at `_dmarc.<hostname>`. Paren
 
 Header presence does not establish policy strength. HTTP checks describe the returned response, including error pages and redirects. Inspectyn does not crawl, discover hosts, follow redirects or page references, scan other ports, authenticate to applications, connect to private endpoints, or execute exploits. Only `intel update` downloads intelligence.
 
+## Inventory
+
+```sh
+inspectyn scan -u https://your-domain.com --format json --out scan.json
+inspectyn inventory import scan.json
+inspectyn inventory import january.json february.json --db ./inventory.db
+```
+
+`inventory import` records what saved JSON reports saw in a local SQLite database. It reads `scan` and `recon` reports from this version, from 0.2.0 and earlier, and from `inspectyn-js scan`. Markdown, HTML and review reports aren't accepted.
+
+Importing contacts nothing and approves nothing. Each hostname in a report, and the domain it belongs to, becomes a candidate. That includes names from certificates, DNS answers and redirects, so expect some that belong to other companies. Reviewing candidates, and checking the ones you approve, come in a later version; see the [design note](asm.md).
+
+| Recorded | Examples |
+| --- | --- |
+| Objects | Hosts, apex domains, addresses, certificates, technologies, providers, vulnerability candidates, third-party origins |
+| Links between them | `resolves-to`, `part-of`, `presents`, `covers`, `runs`, `affected-by` |
+| Properties | Response status and headers, cookie attributes, SPF and DMARC, TLS version, certificate dates, KEV and EPSS data |
+
+Every property keeps where it came from, when it was first and last confirmed, and the run that confirmed it. Values that change are all kept. Reports can be imported in any order and more than once: an older report never replaces a newer value. A check that failed records nothing. Findings aren't imported yet.
+
+Without `--db`, the database is `inspectyn/inspectyn.db` in your user data directory: `%LocalAppData%` on Windows, `~/Library/Application Support` on macOS, and `$XDG_DATA_HOME` or `~/.local/share` on Linux. The command prints the path. It is one file, so copying it while nothing is running is a backup. In the container, mount a writable directory and pass `--db`.
+
+A report is refused whole if its times are invalid or in the future, if an observation's hostname doesn't match its URL, or if it names more than 10,000 objects. Entries that aren't valid hostnames, such as certificate wildcards, are left out. The exit code is `0` if every report was imported and `2` if any failed; the others are still imported.
+
 ## Offline reviews
 
 Install the JavaScript command from the repository root:
@@ -318,7 +342,9 @@ On Windows PowerShell 5.1, use `| Out-File -Encoding utf8 report.json` instead o
 
 ## Data handling
 
-Inspectyn has no telemetry or hosted storage. Offline reviews stay on the machine running them. Live scans contact the configured endpoint and DNS resolver. DNS recon contacts the resolver without connecting to the named endpoints. `intel update` contacts `www.cisa.gov` and `epss.empiricalsecurity.com`, and sends nothing about your targets.
+Inspectyn has no telemetry or hosted storage. Offline reviews stay on the machine running them. Live scans contact the configured endpoint and DNS resolver. DNS recon contacts the resolver without connecting to the named endpoints. `intel update` contacts `www.cisa.gov` and `epss.empiricalsecurity.com`, and sends nothing about your targets. `inventory import` contacts nothing.
+
+The inventory database holds what the imported reports held, for every host, in one file that isn't encrypted. Inspectyn creates it readable only by you, where the system supports that, and never sends it anywhere. Treat it like the reports.
 
 Normalized reviews exclude raw request/response bodies, replay commands, complete templates, and URL credentials, paths, and queries. Accepted titles and source labels remain supplied text. Scan and recon reports retain target names, selected headers, DNS observations, certificate metadata, cookie names and attribute flags, security.txt assessment metadata when requested, page analysis metadata (third-party origins, generator, script counts), technology evidence strings (including identifying header values such as `Server`), redirect destination origins, intel file names and hashes, and the surface map. Cookie values, raw Set-Cookie headers, response bodies, security.txt bodies, contact URIs, and the paths and queries of referenced or redirect URLs are not retained. Apply appropriate access controls to reports before sharing them.
 

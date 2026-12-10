@@ -8,6 +8,8 @@
 !examples/
 !examples/**
 !go.mod
+!go.sum
+!THIRD_PARTY_NOTICES.md
 !cmd/
 !cmd/**
 !internal/

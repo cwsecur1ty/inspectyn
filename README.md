@@ -4,7 +4,7 @@
 <p><strong>External exposure checks with threat context</strong></p>
 
 [![CI](https://github.com/cwsecur1ty/inspectyn/actions/workflows/ci.yml/badge.svg)](https://github.com/cwsecur1ty/inspectyn/actions/workflows/ci.yml)
-[![Go >=1.24](https://img.shields.io/badge/Go-%3E%3D1.24-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go >=1.26](https://img.shields.io/badge/Go-%3E%3D1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <p>
@@ -31,7 +31,7 @@ The local 0.3.0 development version adds these capabilities, certificate details
 
 ## Install
 
-Download a binary from [Releases](https://github.com/cwsecur1ty/inspectyn/releases/latest), or install with Go **1.24 or later**:
+Download a binary from [Releases](https://github.com/cwsecur1ty/inspectyn/releases/latest), or install with Go **1.26 or later**:
 
 ```sh
 go install github.com/cwsecur1ty/inspectyn/cmd/inspectyn@latest
@@ -87,6 +87,14 @@ inspectyn scan -u https://your-domain.com --dns-details --intel-dir ./intel
 
 To use files you downloaded yourself, pass `--kev`, `--epss` or `--intel` instead. See [updating intelligence](docs/usage.md#updating-intelligence).
 
+Keep what scans find in a local inventory. Importing a saved JSON report contacts nothing; the hosts in it are recorded as candidates for you to review:
+
+```sh
+inspectyn inventory import scan.json
+```
+
+See [the inventory](docs/usage.md#inventory).
+
 Include additional DNS records and request the origin's `/.well-known/security.txt`:
 
 ```sh
@@ -117,10 +125,11 @@ The `security.txt` option makes one additional HTTPS request per target. Cookie 
 | `--format` | `text`, `json`, `markdown`, or `html`; default `text` |
 | `--out` | Write a new file instead of stdout |
 | `--fail-on` | `info`, `low`, `medium`, `high`, `critical`, or `none`; default `high` |
+| `--db` | Inventory file for `inventory import` |
 | `--help`, `-h` | Show help |
 | `--version`, `-v` | Show version |
 
-Use exactly one of `--target`, `--list`, or `--config` for `scan` and `recon`. `init` accepts `--target` and `--out`; `intel update` accepts `--dir`. Files written with `--out` are never overwritten.
+Use exactly one of `--target`, `--list`, or `--config` for `scan` and `recon`. `init` accepts `--target` and `--out`; `intel update` accepts `--dir`; `inventory import` accepts `--db`. Files written with `--out` are never overwritten.
 
 ## Evidence Review
 
@@ -175,13 +184,14 @@ It listens only on `127.0.0.1`, retains recent jobs in memory, and preserves the
 - [Configuration, check coverage, and limits](docs/usage.md#configuration)
 - [Page analysis, threat context, surface map and dangling DNS](docs/usage.md#page-analysis-and-technologies)
 - [Updating intelligence](docs/usage.md#updating-intelligence)
+- [Inventory](docs/usage.md#inventory)
 - [Offline reviews](docs/usage.md#offline-reviews)
 - [Docker](docs/usage.md#docker)
 - [Data handling and compatibility](docs/usage.md#data-handling)
 - [Optional local web interface](docs/web.md)
-- [Attack surface management design note](docs/asm.md) (proposed)
+- [Attack surface management design note](docs/asm.md)
 - [Contributing](CONTRIBUTING.md) and [security reporting](SECURITY.md)
 
 ## License
 
-[MIT](LICENSE). Commercial use, modification, and redistribution are permitted under its terms. Assess only endpoints you own or are authorized to test.
+[MIT](LICENSE). Commercial use, modification, and redistribution are permitted under its terms. The executables also include modules under [their own licences](THIRD_PARTY_NOTICES.md). Assess only endpoints you own or are authorized to test.
